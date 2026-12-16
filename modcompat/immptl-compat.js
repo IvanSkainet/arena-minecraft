@@ -61,7 +61,9 @@ module.exports = function installImmPtlCompat (client, opts = {}) {
   }
   function setDim (name) {
     st.dimName = name
-    if (Object.hasOwn(st.intIds, name)) st.dimId = st.intIds[name]
+    // unknown until the next position packet names it: the previous
+    // dimension's id would misroute redirected packets and movement
+    st.dimId = Object.hasOwn(st.intIds, name) ? st.intIds[name] : null
     log('immptl dimension', name, '->', st.dimId)
   }
   function onDimSync (body) {

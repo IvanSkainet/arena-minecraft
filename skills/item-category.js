@@ -20,23 +20,44 @@ const MATERIAL_TAGS = /^(forge|c):(ingots|gems|nuggets|dusts|raw_materials|ores|
 const MATERIAL_NAMES = /(^|[:_])(ingot|nugget|gem|dust|shard|crystal|scrap|raw_[a-z]+|diamond|emerald|coal|charcoal|redstone|lapis_lazuli|quartz|amethyst_shard|leather|string|feather|bone|flint|clay_ball|brick|nether_brick|slime_ball|gunpowder|blaze_rod|ender_pearl|netherite_scrap|[a-z]+_dye)$/
 const GEAR_NAMES = /(^|[:_])(sword|pickaxe|axe|shovel|hoe|helmet|chestplate|leggings|boots|bow|crossbow|shield|trident|arrow|shears|fishing_rod|flint_and_steel|elytra)$/
 
+const VANILLA = 'minecraft:'
+const FALLBACK = 'ingredients'
+
+// The category a person chose for this item, or null. Vanilla items may be
+// written with or without the 'minecraft:' prefix.
+function forcedCategory (name, overrides) {
+  if (!overrides) return null
+  const forced = overrides[name] || overrides[VANILLA + name]
+  return CATEGORIES.includes(forced) ? forced : null
+}
+
+function isGear (item, tags) {
+  if (item.toolKind || item.armorSlot || item.maxDurability > 0) return true
+  return tags.some(tag => GEAR_TAGS.test(tag)) || GEAR_NAMES.test(item.name)
+}
+
+// The block the item places and whether it is solid, or null. With a registry
+// pack the item says so itself; without one a block of the same name is assumed.
+function placedBlock (item, data) {
+  if (item.block !== undefined) return item.block ? { solid: Boolean(item.blockSolid) } : null
+  const block = data?.blocksByName?.[item.name]
+  return block ? { solid: block.boundingBox === 'block' } : null
+}
+
+// `item` is a minecraft-data item ({ name, ... }); an object with only a name
+// is enough for overrides and name rules to apply.
 function categoryOf (item, data, overrides) {
-  if (!item) return 'ingredients'
-  const name = item.name
-  const forced = overrides && (overrides[name] || overrides['minecraft:' + name])
-  if (forced && CATEGORIES.includes(forced)) return forced
+  if (!item?.name) return FALLBACK
+  const forced = forcedCategory(item.name, overrides)
+  if (forced) return forced
   const tags = item.tags || []
-  if (item.toolKind || item.armorSlot || item.maxDurability > 0 || tags.some(t => GEAR_TAGS.test(t)) || GEAR_NAMES.test(name)) return 'gear'
-  if (item.foodPoints !== undefined || (data && data.foodsByName && data.foodsByName[name])) return 'food'
-  if (tags.some(t => MATERIAL_TAGS.test(t))) return 'materials'
-  const block = item.block !== undefined ? item.block : (data && data.blocksByName && data.blocksByName[name] ? name : null)
-  if (block) {
-    const solid = item.blockSolid !== undefined ? item.blockSolid : (data.blocksByName[block].boundingBox === 'block')
-    if (solid) return 'blocks'
-    return 'ingredients' // flowers, saplings, torches, rails, redstone wire
-  }
-  if (MATERIAL_NAMES.test(name)) return 'materials'
-  return 'ingredients'
+  if (isGear(item, tags)) return 'gear'
+  if (item.foodPoints !== undefined || data?.foodsByName?.[item.name]) return 'food'
+  if (tags.some(tag => MATERIAL_TAGS.test(tag))) return 'materials'
+  const block = placedBlock(item, data)
+  // not solid: flowers, saplings, torches, rails, redstone wire
+  if (block) return block.solid ? 'blocks' : FALLBACK
+  return MATERIAL_NAMES.test(item.name) ? 'materials' : FALLBACK
 }
 
 module.exports = { categoryOf, CATEGORIES }

@@ -44,28 +44,6 @@ function installSkills () {
 }
 
 // ------------------------------------------------------------- mod compat
-// A listener that throws on modded data (missing item metadata, unknown
-// entity fields) must not take the whole process down: node-minecraft-protocol
-// rethrows it from the framing stream as an uncaught exception.
-function firewall (client) {
-  const seen = new Map()
-  const emit = client.emit
-  client.emit = function guardedEmit (name, ...args) {
-    try {
-      return emit.call(this, name, ...args)
-    } catch (err) {
-      if (name === 'error') throw err
-      const key = name + '|' + err?.message
-      const n = (seen.get(key) || 0) + 1
-      seen.set(key, n)
-      if (n === 1 || n % 100 === 0) {
-        const where = String(err?.stack).split('\n').slice(0, 4).join(' | ')
-        console.error(`${TAG} listener for '${String(name)}' threw (${n}x): ${where}`)
-      }
-      return true
-    }
-  }
-}
 
 // What the bot holds, read off the wire: lets the registry pack offer recipe
 // variants made of held items first.
@@ -119,6 +97,21 @@ function countMoved (map, table) {
     if (known.id !== id) count.moved++
   }
   return count
+}
+
+// Everything that is attached to one connection.
+function installOnClient (client) {
+  try {
+    const mods = process.env.ARENA_MODS_DIR
+    require('./vendor/forgeHandshake3')(client, mods ? { owoModsPaths: [mods] } : {})
+    require('./vendor/tolerantPlayParser')(client)
+    require('./immptl-compat')(client, { log })
+    require('./firewall')(client, TAG)
+    client.on('forgeChannelMismatch', (m) => console.error(`${TAG} server rejected channels:`, JSON.stringify(m).slice(0, 800)))
+    console.log(`${TAG} fml3 handshake, tolerant parser and immptl adapter installed`)
+  } catch (err) {
+    console.error(`${TAG} install failed:`, err?.stack)
+  }
 }
 
 function installModCompat () {
@@ -178,20 +171,6 @@ function installModCompat () {
       }
     } catch (err) {
       console.error(`${TAG} id check failed:`, err?.message)
-    }
-  }
-
-  function installOnClient (client) {
-    try {
-      const mods = process.env.ARENA_MODS_DIR
-      require('./vendor/forgeHandshake3')(client, mods ? { owoModsPaths: [mods] } : {})
-      require('./vendor/tolerantPlayParser')(client)
-      require('./immptl-compat')(client, { log })
-      firewall(client)
-      client.on('forgeChannelMismatch', (m) => console.error(`${TAG} server rejected channels:`, JSON.stringify(m).slice(0, 800)))
-      console.log(`${TAG} fml3 handshake, tolerant parser and immptl adapter installed`)
-    } catch (err) {
-      console.error(`${TAG} install failed:`, err?.stack)
     }
   }
 

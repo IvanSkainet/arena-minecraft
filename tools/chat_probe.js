@@ -1,38 +1,38 @@
-// Join through the compatibility preload, send chat lines (env CMDS, separated by ";;"), print what the server says.
-// Run from a directory that has mineflayer installed, with ARENA_MODCOMPAT and NODE_OPTIONS set as in README.md.
-// Handy for server commands without a human at the keyboard, e.g. CMDS="/kubejs reload server_scripts".
-const mineflayer = require('mineflayer')
+'use strict'
+// Joins a server, sends chat lines and prints what the server says. Handy for
+// server commands without a human at the keyboard, e.g. CMDS="/kubejs reload server_scripts".
+//
+// Start it from a directory whose node_modules has mineflayer (an application
+// checkout). For a modded server set the layer up first, as in modcompat/README.md:
+//   ARENA_MODCOMPAT=fml3  NODE_OPTIONS=--require=<abs path>/modcompat/preload.cjs
+//
+//   CMDS    chat lines separated by ";;"
+//   GAP     milliseconds between lines, default 2500
+//   WAIT    seconds to keep listening after the last line, default 8
+//   LIMIT   overall time limit in seconds; by default enough for joining (60 s),
+//           every line and the wait
+//   HOST, PORT, NAME, VERSION   see lib/join.js; the exit codes are listed there too
+const { join, sleep, number } = require('./lib/join')
 
 const env = process.env
 const commands = (env.CMDS || '').split(';;').map(text => text.trim()).filter(Boolean)
-const WAIT_SECONDS = Number(env.WAIT || 8)
-const GAP_MS = Number(env.GAP || 2500)
-const sleep = (ms) => new Promise(resolve => setTimeout(resolve, ms))
+const gapMs = number(env.GAP, 2500)
+const waitSeconds = number(env.WAIT, 8)
+const JOIN_SECONDS = 60
+const needed = JOIN_SECONDS + Math.ceil(commands.length * gapMs / 1000) + waitSeconds
 
-const bot = mineflayer.createBot({
-  host: env.HOST || '127.0.0.1',
-  port: Number(env.PORT || 25565),
-  username: env.NAME || 'ArenaProbe',
-  version: env.VERSION || '1.20.1',
-  auth: 'offline',
-  hideErrors: true
+const bot = join({
+  limitSeconds: number(env.LIMIT, needed),
+  task: async (bot) => {
+    console.log('SPAWN')
+    await sleep(1500)
+    for (const command of commands) {
+      console.log('SEND', command)
+      bot.chat(command)
+      await sleep(gapMs)
+    }
+    await sleep(waitSeconds * 1000)
+    console.log('DONE')
+  }
 })
 bot.on('messagestr', (message, position) => console.log('MSG[' + position + ']', String(message).slice(0, 400)))
-bot.on('kicked', reason => console.log('KICKED', String(reason).slice(0, 300)))
-bot.on('error', err => console.log('ERR', err.message))
-bot.on('end', reason => {
-  console.log('END', reason)
-  process.exit(0)
-})
-bot.once('spawn', async () => {
-  console.log('SPAWN')
-  await sleep(1500)
-  for (const command of commands) {
-    console.log('SEND', command)
-    bot.chat(command)
-    await sleep(GAP_MS)
-  }
-  await sleep(WAIT_SECONDS * 1000)
-  console.log('DONE')
-  bot.quit()
-})

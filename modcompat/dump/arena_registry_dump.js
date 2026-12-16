@@ -76,9 +76,10 @@
         if (tagIndex[tn] === undefined) { tagIndex[tn] = tagNames.length; tagNames.push(tn) }
         ts.push(tagIndex[tn])
         if (tool === '' && tn.indexOf('minecraft:mineable/') === 0) tool = tn.substring(19)
-        if (tn === 'minecraft:needs_diamond_tool') tier = Math.max(tier, 3)
-        else if (tn === 'minecraft:needs_iron_tool') tier = Math.max(tier, 2)
-        else if (tn === 'minecraft:needs_stone_tool') tier = Math.max(tier, 1)
+        if (tn === 'forge:needs_netherite_tool') tier = Math.max(tier, 4)
+        else if (tn === 'minecraft:needs_diamond_tool' || tn === 'forge:needs_diamond_tool') tier = Math.max(tier, 3)
+        else if (tn === 'minecraft:needs_iron_tool' || tn === 'forge:needs_iron_tool') tier = Math.max(tier, 2)
+        else if (tn === 'minecraft:needs_stone_tool' || tn === 'forge:needs_stone_tool') tier = Math.max(tier, 1)
       }
       let hard = -2; try { hard = r3(def.getDestroySpeed(Empty, ZERO)) } catch (e) {}
       let filter = 15; try { filter = def.getLightBlock(Empty, ZERO) } catch (e) {}

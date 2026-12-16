@@ -7,7 +7,10 @@
 // plus item stack sizes / tool tiers and entity sizes / categories. Vanilla
 // blocks keep their static extras (drops, harvest tools) but take state
 // ranges, properties and shapes from the pack; modded entries are added under
-// their full 'modid:name'. Moved vanilla ids are counted in the report.
+// their full 'modid:name'. A vanilla block, item or entity whose numeric id
+// differs from the static table is renumbered to the id the server uses, and
+// everything that refers to items by id (drops, harvest tools, tool speeds,
+// foods, static recipes) follows; the report counts them.
 const SHAPE_BASE = 1000000
 const VANILLA = 'minecraft:'
 
@@ -26,6 +29,18 @@ function title (name) {
 function propType (values) {
   if (values.length === 2 && values.includes('true') && values.includes('false')) return 'bool'
   return values.every(v => /^\d+$/.test(v)) ? 'int' : 'enum'
+}
+
+// Gives entries the ids the server uses. `moves` is [[entry, newId]]. Two
+// passes, because the new id of one entry may be the old id of another.
+function renumber (table, moves) {
+  for (const [entry] of moves) {
+    if (table[entry.id] === entry) delete table[entry.id]
+  }
+  for (const [entry, id] of moves) {
+    entry.id = id
+    table[id] = entry
+  }
 }
 
 const PASSIVE = 'Passive mobs'
@@ -181,26 +196,84 @@ function addModdedItem (data, packItem, tagNames) {
   if (packItem.tool && packItem.speed && speeds) speeds[packItem.id] = packItem.speed
 }
 
+const moved = (ids, id) => ids.has(id) ? ids.get(id) : id
+
+// An object keyed by item id, with the keys renamed.
+function rekeyed (table, ids) {
+  const out = {}
+  for (const [key, value] of Object.entries(table)) out[moved(ids, Number(key))] = value
+  return out
+}
+
+function remapRecipe (recipe, ids) {
+  const slot = (id) => id === null ? null : moved(ids, id)
+  if (recipe.inShape) recipe.inShape = recipe.inShape.map(row => row.map(slot))
+  if (recipe.outShape) recipe.outShape = recipe.outShape.map(row => row.map(slot))
+  if (recipe.ingredients) recipe.ingredients = recipe.ingredients.map(slot)
+  if (recipe.result) recipe.result.id = moved(ids, recipe.result.id)
+}
+
+// Vanilla items changed their numeric ids (ids: Map old -> new): every static
+// table that names an item by id is brought in line. Runs before blocks and
+// recipes from the pack are applied, so those see the final ids.
+function remapItemIds (data, ids) {
+  for (const [name, speeds] of Object.entries(data.materials || {})) data.materials[name] = rekeyed(speeds, ids)
+  for (const block of data.blocksArray || []) {
+    if (block.harvestTools) block.harvestTools = rekeyed(block.harvestTools, ids)
+    if (block.drops) block.drops = block.drops.map(drop => typeof drop === 'number' ? moved(ids, drop) : drop)
+  }
+  if (data.foods) {
+    const foods = Object.values(data.foods)
+    for (const key of Object.keys(data.foods)) delete data.foods[key]
+    for (const food of foods) {
+      food.id = moved(ids, food.id)
+      data.foods[food.id] = food
+    }
+  }
+  if (data.recipes) {
+    const recipes = Object.entries(data.recipes)
+    for (const [key] of recipes) delete data.recipes[key]
+    for (const [key, list] of recipes) {
+      list.forEach(recipe => remapRecipe(recipe, ids))
+      data.recipes[moved(ids, Number(key))] = list
+    }
+  }
+}
+
 // Returns { byId: Map(id -> pack item), tools: { kind: [pack items] } }.
 function applyItems (data, pack, report) {
   const tagNames = pack.itemTags || []
   const byId = new Map()
   const tools = {}
+  const moves = []
+  const modded = []
   for (const packItem of pack.items) {
     byId.set(packItem.id, packItem)
     if (packItem.tool) {
       if (!tools[packItem.tool]) tools[packItem.tool] = []
       tools[packItem.tool].push(packItem)
     }
-    if (isVanilla(packItem.n)) {
-      const known = data.itemsByName[shortName(packItem.n)]
-      if (!known) continue
-      if (known.id !== packItem.id) report.vanillaItemsMoved++
-      describe(known, packItem, tagNames)
-    } else if (!data.itemsByName[packItem.n]) {
-      addModdedItem(data, packItem, tagNames)
-      report.items++
+    if (!isVanilla(packItem.n)) {
+      modded.push(packItem)
+      continue
     }
+    const known = data.itemsByName[shortName(packItem.n)]
+    if (!known) continue
+    if (known.id !== packItem.id) moves.push([known, packItem.id])
+    describe(known, packItem, tagNames)
+  }
+  // vanilla items take their places first: a modded item may own an id that
+  // the static table gives to a vanilla one
+  if (moves.length) {
+    const ids = new Map(moves.map(([item, id]) => [item.id, id]))
+    renumber(data.items, moves)
+    remapItemIds(data, ids)
+  }
+  report.vanillaItemsMoved = moves.length
+  for (const packItem of modded) {
+    if (data.itemsByName[packItem.n]) continue
+    addModdedItem(data, packItem, tagNames)
+    report.items++
   }
   return { byId, tools }
 }
@@ -247,15 +320,35 @@ function updateVanillaBlock (block, packBlock, states, report) {
   block.resistance = packBlock.res
 }
 
-function harvestTools (packBlock, tools) {
+// Vanilla numbers tool tiers wood and gold 0, stone 1, iron 2, diamond 3, netherite 4.
+// Tiers that mods define themselves (their own needs_*_tool tags) are not known here.
+const TIER_TAGS = {
+  'minecraft:needs_stone_tool': 1,
+  'forge:needs_stone_tool': 1,
+  'minecraft:needs_iron_tool': 2,
+  'forge:needs_iron_tool': 2,
+  'minecraft:needs_diamond_tool': 3,
+  'forge:needs_diamond_tool': 3,
+  'forge:needs_netherite_tool': 4
+}
+
+// The exported tier, or a higher one named by the block's tags (packs written
+// before the dump script knew forge:needs_netherite_tool say 0 for such blocks).
+function requiredTier (packBlock, tagNames) {
+  const fromTags = (packBlock.tags || []).map(t => TIER_TAGS[tagNames[t]] || 0)
+  return Math.max(packBlock.tier || 0, ...fromTags)
+}
+
+function harvestTools (packBlock, tools, tagNames) {
+  const tier = requiredTier(packBlock, tagNames)
   const usable = {}
   for (const tool of tools) {
-    if ((tool.tier || 0) >= packBlock.tier) usable[tool.id] = true
+    if ((tool.tier || 0) >= tier) usable[tool.id] = true
   }
   return usable
 }
 
-function newBlock (pack, packBlock, states, items) {
+function newBlock (pack, packBlock, states, items, tagNames) {
   const stack = items.byId.get(packBlock.item)
   const block = {
     id: packBlock.id,
@@ -278,7 +371,7 @@ function newBlock (pack, packBlock, states, items) {
     replaceable: Boolean(packBlock.repl)
   }
   const tools = packBlock.need && packBlock.tool && items.tools[packBlock.tool]
-  if (tools) block.harvestTools = harvestTools(packBlock, tools)
+  if (tools) block.harvestTools = harvestTools(packBlock, tools, tagNames)
   return block
 }
 
@@ -302,15 +395,23 @@ function applyBlocks (data, pack, items, report) {
   const byState = data.blocksByStateId
   for (const key of Object.keys(byState)) delete byState[key]
 
-  const renumbered = []
+  // known blocks take the server's ids before new ones are added: a modded
+  // block may own an id that the static table gives to a vanilla one
+  const moves = []
+  for (const packBlock of pack.blocks) {
+    const known = data.blocksByName[shortName(packBlock.n)]
+    if (known && known.id !== packBlock.id) moves.push([known, packBlock.id])
+  }
+  renumber(data.blocks, moves)
+  report.vanillaBlockIdsMoved = moves.length
+
   for (const packBlock of pack.blocks) {
     const states = blockStates(packBlock)
     let block = data.blocksByName[shortName(packBlock.n)]
     if (block) {
       updateVanillaBlock(block, packBlock, states, report)
-      if (block.id !== packBlock.id) renumbered.push([block, packBlock.id])
     } else {
-      block = newBlock(pack, packBlock, states, items)
+      block = newBlock(pack, packBlock, states, items, tagNames)
       data.blocks[block.id] = block
       data.blocksByName[block.name] = block
       data.blocksArray.push(block)
@@ -321,24 +422,21 @@ function applyBlocks (data, pack, items, report) {
     applyShapes(data, pack, packBlock, block)
     for (let stateId = packBlock.min; stateId < packBlock.min + packBlock.cnt; stateId++) byState[stateId] = block
   }
-  // two passes: a new id of one block may be the old id of another
-  for (const [block] of renumbered) delete data.blocks[block.id]
-  for (const [block, id] of renumbered) {
-    block.id = id
-    data.blocks[id] = block
-  }
-  report.vanillaBlockIdsMoved = renumbered.length
 }
 
 // --------------------------------------------------------------- entities
 function applyEntities (data, pack, report) {
+  const moves = []
   for (const packEntity of pack.entities) {
-    if (isVanilla(packEntity.n)) {
-      const known = data.entitiesByName[shortName(packEntity.n)]
-      if (known && known.id !== packEntity.id) report.vanillaEntitiesMoved++
-      continue
-    }
-    if (data.entitiesByName[packEntity.n]) continue
+    const known = isVanilla(packEntity.n) && data.entitiesByName[shortName(packEntity.n)]
+    if (known && known.id !== packEntity.id) moves.push([known, packEntity.id])
+  }
+  renumber(data.entities, moves)
+  for (const [entity, id] of moves) entity.internalId = id
+  report.vanillaEntitiesMoved = moves.length
+
+  for (const packEntity of pack.entities) {
+    if (isVanilla(packEntity.n) || data.entitiesByName[packEntity.n]) continue
     const [type, category] = ENTITY_TYPES[packEntity.cat] || ['other', 'UNKNOWN']
     const entity = {
       id: packEntity.id,
@@ -358,7 +456,20 @@ function applyEntities (data, pack, report) {
 }
 
 function applyPack (data, pack) {
-  const report = { applied: false, blocks: 0, states: 0, items: 0, entities: 0, recipes: 0, otherRecipes: 0, vanillaBlocksMoved: 0, vanillaBlocksReshaped: 0, vanillaItemsMoved: 0, vanillaEntitiesMoved: 0 }
+  const report = {
+    applied: false,
+    blocks: 0,
+    states: 0,
+    items: 0,
+    entities: 0,
+    recipes: 0,
+    otherRecipes: 0,
+    vanillaBlocksMoved: 0,
+    vanillaBlocksReshaped: 0,
+    vanillaBlockIdsMoved: 0,
+    vanillaItemsMoved: 0,
+    vanillaEntitiesMoved: 0
+  }
   if (data?.type !== 'pc' || !pack || data._arenaPack) return report
   if (pack.format !== 1 || pack.minecraftVersion !== data.version.minecraftVersion) {
     report.skipped = `pack is for ${pack.minecraftVersion}, data is ${data.version.minecraftVersion}`

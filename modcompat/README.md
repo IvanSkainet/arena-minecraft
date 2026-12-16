@@ -1,27 +1,30 @@
 # Minecraft mod compatibility layer (`modcompat`)
 
 Lets an unmodified mineflayer application (Mindcraft, minecraft-agent-harness,
-a plain script) join and play in a modded Minecraft world. History:
-IvanSkainet/arena-agent#871.
+a plain script) join and play in a modded Minecraft world. How it came to be,
+with the live findings, is in issue IvanSkainet/arena-agent#871 (the code was
+first proposed there as pull request #873 and then moved to this repository).
 
 It is a Node preload: nothing in mineflayer, minecraft-protocol or the
 application is edited, and child processes inherit it.
 
 ```
 ARENA_MODCOMPAT=fml3
-NODE_OPTIONS=--require=<absolute path>/modcompat/preload.cjs
+NODE_OPTIONS=--require="<absolute path>/modcompat/preload.cjs"   # forward slashes on Windows too
 ARENA_MODS_DIR=<the instance's mods folder>            # optional, improves the mod list sent in the handshake
 ARENA_REGISTRY_FILE=<path>/arena_registry.json         # optional, see "Registry pack"
 ARENA_MODCOMPAT_LOG=1                                  # optional diagnostics
 ```
 
-Without `ARENA_MODCOMPAT` the preload does nothing.
+Without `ARENA_MODCOMPAT` the mod-compatibility hooks are off; the `bot.arena`
+skills are still attached unless `ARENA_SKILLS=0`.
 
 ## What each part does
 
 | File | Purpose |
 | --- | --- |
-| `preload.cjs` | Hooks `require('minecraft-protocol').createClient` and `require('minecraft-data')`; installs everything below; guards `client.emit` so an exception in one listener cannot kill the process. |
+| `preload.cjs` | Hooks `require('minecraft-protocol').createClient` and `require('minecraft-data')`; installs everything below. |
+| `firewall.js` | Guards `client.emit` so an exception in one packet listener is logged and cannot kill the process. |
 | `vendor/forgeHandshake3.js` | Forge FML3 login handshake (1.18 – 1.20.1), including Forge + Sinytra Connector hybrids. Third-party, see `vendor/NOTICE.md`. |
 | `vendor/tolerantPlayParser.js` | Drops a play packet the vanilla protocol cannot read instead of losing the connection; fails loudly for session-critical packets. Third-party. |
 | `immptl-compat.js` | Immersive Portals 3.3.7 wire changes: dimension id appended to movement packets, `imm_ptl:rd` redirected packets, `imm_ptl:dim_sync`. Inactive when the server does not announce the mod. |
@@ -39,11 +42,24 @@ serializer. So that data is exported once per modpack from inside the game:
 
 1. Copy `dump/arena_registry_dump.js` to `<instance>/kubejs/server_scripts/`.
 2. Load the world, or run `/kubejs reload server_scripts` in a running one.
-3. Take `<instance>/kubejs/arena_registry.json` and point `ARENA_REGISTRY_FILE` at it.
+3. Take `<instance>/kubejs/arena_registry.json` (copy it to `packs/<modpack>.json`) and point `ARENA_REGISTRY_FILE` at it.
 4. Remove the script (it is read-only for the world, but rewrites the file on every reload).
 
 The pack belongs to one exact mod set: regenerate it when mods are added,
 removed or updated. A pack for another Minecraft version is refused.
+
+Numeric ids follow the server. Block state ids always do (mods add properties
+to vanilla blocks, which shifts everything registered after them). If the
+server also numbers vanilla blocks, items or entities differently from the
+static tables, they are renumbered, and so is everything that names an item by
+id: drops, harvest tools, tool speeds, foods and the static recipes. Forge
+keeps vanilla ids, so on the modpack below nothing moved; this path is covered
+by `test/test_registry_renumber.js` only.
+
+Harvest tiers come from the block tags (`minecraft:needs_stone_tool`,
+`needs_iron_tool`, `needs_diamond_tool` and the `forge:` forms, including
+`forge:needs_netherite_tool`). A tier that a mod defines with its own tag is
+not known and counts as "any tier".
 
 Without a pack the bot still joins, moves, chats and sees entities and items
 by name, but every modded block is a solid `modded_block` and there are no

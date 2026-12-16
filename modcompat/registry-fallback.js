@@ -15,6 +15,8 @@
 // 1.20.1: the handshake lists blocks, not their state counts. Unknown block
 // states become one generic solid cube 'modded_block'.
 const MODDED_BLOCK_ID = 100000
+// collision shape of the placeholder block; registry-pack.js numbers its shapes from 1000000
+const CUBE_SHAPE_ID = 999999
 const VANILLA = 'minecraft:'
 const NAME_TABLES = ['itemsByName', 'blocksByName', 'entitiesByName', 'foodsByName', 'biomesByName', 'enchantmentsByName', 'effectsByName']
 
@@ -56,6 +58,7 @@ module.exports = function patchData (data, names = () => null) {
   if (data?.type !== 'pc' || data._arenaModcompat) return false
   Object.defineProperty(data, '_arenaModcompat', { value: true })
   const cube = [[0, 0, 0, 1, 1, 1]]
+  const shapes = data.blockCollisionShapes
   const block = {
     id: MODDED_BLOCK_ID,
     name: 'modded_block',
@@ -79,7 +82,11 @@ module.exports = function patchData (data, names = () => null) {
   }
   if (data.blocks) data.blocks[block.id] = block
   if (data.blocksByName) data.blocksByName[block.name] = block
-  if (data.blockCollisionShapes?.blocks) data.blockCollisionShapes.blocks[block.name] = 1
+  if (shapes?.blocks && shapes.shapes) {
+    // our own entry: the numbering of the static shapes table is not a contract
+    shapes.shapes[CUBE_SHAPE_ID] = cube
+    shapes.blocks[block.name] = CUBE_SHAPE_ID
+  }
   install(data.blocksByStateId, () => block)
   install(data.items, (id) => {
     const name = names('item', id) || ('modded_item_' + id)
@@ -94,3 +101,4 @@ module.exports = function patchData (data, names = () => null) {
   return true
 }
 module.exports.MODDED_BLOCK_ID = MODDED_BLOCK_ID
+module.exports.CUBE_SHAPE_ID = CUBE_SHAPE_ID

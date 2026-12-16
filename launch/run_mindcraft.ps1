@@ -1,5 +1,6 @@
 # Start an unmodified Mindcraft checkout against a (modded) world through the preload.
 # Nothing in Mindcraft is edited: the layer is injected with NODE_OPTIONS.
+# Relative paths are taken from the directory the script is called from.
 param(
   [Parameter(Mandatory = $true)][string]$Mindcraft,  # path to the Mindcraft checkout
   [Parameter(Mandatory = $true)][string]$Profile,    # path to the bot profile (.json)
@@ -14,16 +15,46 @@ param(
   [string]$Node = "",                                # folder with node.exe to put first on PATH (optional)
   [string]$Log = "$PSScriptRoot\..\logs\mindcraft.log"
 )
-if ($Node) { $env:Path = "$Node;" + $env:Path }
+$ErrorActionPreference = "Stop"
+
+# An existing file or folder as an absolute path; a wrong path stops the launch
+# here instead of producing a bot that quietly runs without it.
+function Resolve-Input([string]$Value, [string]$What) {
+  if (-not (Test-Path -LiteralPath $Value)) { throw "$What not found: $Value" }
+  return (Resolve-Path -LiteralPath $Value).Path
+}
+function Set-OrClear([string]$Name, [string]$Value) {
+  if ($Value) { Set-Item -Path "Env:$Name" -Value $Value }
+  else { Remove-Item -Path "Env:$Name" -ErrorAction SilentlyContinue }
+}
+
+# Everything is resolved before the working directory changes.
+$Mindcraft = Resolve-Input $Mindcraft "Mindcraft checkout"
+$Profile = Resolve-Input $Profile "Profile"
+if ($Pack) { $Pack = Resolve-Input $Pack "Registry pack" }
+if ($Mods) { $Mods = Resolve-Input $Mods "Mods folder" }
+if ($InitFile) { $InitFile = Resolve-Input $InitFile "Init file" }
+if ($Node) { $Node = Resolve-Input $Node "Node folder" }
+$preload = Resolve-Input "$PSScriptRoot\..\modcompat\preload.cjs" "Preload"
+$Log = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Log)
 New-Item -ItemType Directory -Force (Split-Path $Log) | Out-Null
+
+if ($Node) { $env:Path = "$Node;" + $env:Path }
 $env:OPENAI_API_KEY = $ApiKey
-if ($Modded -eq "1") { $env:ARENA_MODCOMPAT = "fml3"; $env:ARENA_MODCOMPAT_LOG = "1" }
-if ($Mods) { $env:ARENA_MODS_DIR = $Mods }
-if ($Pack -and (Test-Path $Pack)) { $env:ARENA_REGISTRY_FILE = $Pack }
-$env:NODE_OPTIONS = "--require=" + (Resolve-Path "$PSScriptRoot\..\modcompat\preload.cjs")
+# Set or cleared on every run: the variables outlive the script in the calling
+# session, and a vanilla launch must not inherit the previous modded one.
+$fml = ""
+if ($Modded -eq "1") { $fml = "fml3" }
+Set-OrClear "ARENA_MODCOMPAT" $fml
+Set-OrClear "ARENA_MODCOMPAT_LOG" $(if ($fml) { "1" } else { "" })
+Set-OrClear "ARENA_MODS_DIR" $Mods
+Set-OrClear "ARENA_REGISTRY_FILE" $Pack
+# Quoted, so a path with spaces stays one option; with forward slashes, because
+# inside the quotes Node reads a backslash as an escape character.
+$env:NODE_OPTIONS = '--require="' + $preload.Replace('\', '/') + '"'
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 $init = "You have joined a Minecraft world as a teammate of the human players. Say a short hello."
-if ($InitFile -and (Test-Path $InitFile)) { $init = (Get-Content $InitFile -Raw -Encoding UTF8).Trim() }
+if ($InitFile) { $init = (Get-Content -LiteralPath $InitFile -Raw -Encoding UTF8).Trim() }
 $settings = @{
     profiles = @($Profile)
     port = [int]$Port
@@ -35,7 +66,10 @@ $settings = @{
     allow_insecure_coding = ($Insecure -eq "1")
 }
 $env:SETTINGS_JSON = ($settings | ConvertTo-Json -Compress)
-Set-Location $Mindcraft
-"start $(Get-Date -Format HH:mm:ss) port=$Port version=$Version" | Out-File -Encoding utf8 $Log
-& node main.js 2>&1 | Out-File -Append -Encoding utf8 $Log
-"exit $LASTEXITCODE" | Out-File -Append -Encoding utf8 $Log
+Set-Location -LiteralPath $Mindcraft
+"start $(Get-Date -Format HH:mm:ss) port=$Port version=$Version" | Out-File -Encoding utf8 -LiteralPath $Log
+# node writes its diagnostics to stderr; they belong in the log, not in an exception
+$ErrorActionPreference = "Continue"
+& node main.js 2>&1 | Out-File -Append -Encoding utf8 -LiteralPath $Log
+"exit $LASTEXITCODE" | Out-File -Append -Encoding utf8 -LiteralPath $Log
+exit $LASTEXITCODE

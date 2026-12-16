@@ -8,11 +8,20 @@
 //   GET  /v1/models
 // and answers each from one streaming Responses call upstream.
 //
+// What it does not do: tool (function) calling is not translated, such a
+// request is refused with 400 rather than answered without its tools; and
+// /v1/embeddings is not served.
+//
+// It holds your API key, so it only answers local callers: the Host header
+// must name 127.0.0.1, localhost or [::1], and a POST must be application/json
+// (a web page open in a browser on the same machine can send neither without
+// a preflight request, which the shim does not grant).
+//
 // Environment:
 //   SHIM_UPSTREAM   base URL, e.g. https://example.com/v1          (required)
 //   SHIM_KEY_FILE   text file holding the API key                  (required; the key is never logged)
 //   SHIM_PORT       local port, default 8790
-//   SHIM_MODEL      model to force when the client sends another one (optional)
+//   SHIM_MODEL      model to use whatever the client asks for (optional)
 //   SHIM_REASONING  reasoning effort to request when the caller names none: low | medium | high (optional)
 //   SHIM_LOG        file to append one line per request to (optional)
 //   SHIM_RETRY_SCALE  multiplier for the pauses between retries, default 1 (tests use 0.01)
@@ -47,9 +56,11 @@ function log (line) {
   }
 }
 
-function httpError (status, message) {
+// `local`: the request was refused here and never reached the gateway.
+function httpError (status, message, local = false) {
   const err = new Error(message)
   err.status = status
+  err.local = local
   return err
 }
 
@@ -87,6 +98,15 @@ function toInput (messages) {
     if (content.length) input.push({ role, content })
   }
   return input
+}
+
+// Tool calling needs its own translation in both directions; answering such a
+// request with plain text would look like a model that ignores its tools.
+function refuseTools (req) {
+  const messages = Array.isArray(req.messages) ? req.messages : []
+  const used = (Array.isArray(req.tools) && req.tools.length) || (Array.isArray(req.functions) && req.functions.length) ||
+    messages.some(message => message?.role === 'tool' || message?.role === 'function' || message?.tool_calls || message?.function_call)
+  if (used) throw httpError(400, 'the shim does not translate tool (function) calling; send the request without tools', true)
 }
 
 function cutAtStop (text, stop) {
@@ -188,8 +208,30 @@ const RETRY_DELAYS_MS = {
 }
 const RETRY_STATUS = new Set([429, 500, 502, 503, 504])
 const RETRY_SCALE = Number(process.env.SHIM_RETRY_SCALE || 1)
-const sleep = (ms) => new Promise(resolve => setTimeout(resolve, ms * RETRY_SCALE))
 let active = 0
+
+// A pause that ends at once when the caller goes away.
+function pause (ms, signal) {
+  return new Promise(resolve => {
+    if (signal.aborted) return resolve()
+    const done = () => {
+      clearTimeout(timer)
+      signal.removeEventListener('abort', done)
+      resolve()
+    }
+    const timer = setTimeout(done, ms * RETRY_SCALE)
+    signal.addEventListener('abort', done)
+  })
+}
+
+// Sampling options a chat client may set. Some models refuse them (reasoning
+// models accept no temperature); the gateway then answers 400 and names the
+// parameter, and the call is repeated without it.
+const SAMPLING = ['temperature', 'top_p']
+function refusedOption (err, body) {
+  if (err.status !== 400) return null
+  return SAMPLING.find(name => name in body && String(err.message).includes(name)) || null
+}
 
 async function callUpstream (body, signal) {
   const started = Date.now()
@@ -203,11 +245,19 @@ async function callUpstream (body, signal) {
         result.timing.before = result.timing.started - started
         return result
       } catch (err) {
+        if (signal.aborted) throw err
+        const option = refusedOption(err, body)
+        if (option) {
+          log(`the model does not accept ${option}: repeating the call without it`)
+          delete body[option]
+          continue
+        }
         const kind = err.status === 429 ? 429 : 'other'
         const delays = RETRY_DELAYS_MS[kind]
-        if (signal.aborted || !RETRY_STATUS.has(err.status) || tried[kind] >= delays.length) throw err
+        if (!RETRY_STATUS.has(err.status) || tried[kind] >= delays.length) throw err
         log(`retry ${tried[429] + tried.other + 1} after ${err.status} (in flight ${active}): ${String(err.message).slice(0, 120)}`)
-        await sleep(delays[tried[kind]++])
+        await pause(delays[tried[kind]++], signal)
+        if (signal.aborted) throw err
       }
     }
   } finally {
@@ -227,7 +277,7 @@ function logLine (kind, started, timing, response) {
 }
 
 function upstreamBody (model, extra) {
-  const body = { model: process.env.SHIM_MODEL || model, ...extra }
+  const body = { ...extra, model: process.env.SHIM_MODEL || model }
   if (process.env.SHIM_REASONING && !body.reasoning) body.reasoning = { effort: process.env.SHIM_REASONING }
   return body
 }
@@ -235,9 +285,13 @@ function upstreamBody (model, extra) {
 // --------------------------------------------------------------- endpoints
 async function chatCompletions (req, signal) {
   const started = Date.now()
+  refuseTools(req)
   const body = upstreamBody(req.model, { input: toInput(req.messages) })
   const limit = req.max_completion_tokens || req.max_tokens
   if (limit) body.max_output_tokens = limit
+  for (const name of SAMPLING) {
+    if (typeof req[name] === 'number') body[name] = req[name]
+  }
   const { response, text, timing } = await callUpstream(body, signal)
   logLine('chat', started, timing, response)
   const usage = response.usage || {}
@@ -248,7 +302,7 @@ async function chatCompletions (req, signal) {
     model: response.model || body.model,
     choices: [{
       index: 0,
-      message: { role: 'assistant', content: cutAtStop(text, req.stop).trim() },
+      message: { role: 'assistant', content: cutAtStop(text, req.stop) },
       finish_reason: response.status === 'incomplete' ? 'length' : 'stop'
     }],
     usage: { prompt_tokens: usage.input_tokens || 0, completion_tokens: usage.output_tokens || 0, total_tokens: usage.total_tokens || 0 }
@@ -264,6 +318,8 @@ async function responses (req, signal) {
 }
 
 function readJson (req) {
+  const type = String(req.headers['content-type'] || '').split(';')[0].trim().toLowerCase()
+  if (type !== 'application/json') return Promise.reject(httpError(415, 'the request body must be application/json', true))
   return new Promise((resolve, reject) => {
     const chunks = []
     req.on('data', chunk => chunks.push(chunk))
@@ -272,7 +328,7 @@ function readJson (req) {
       try {
         resolve(JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}'))
       } catch (err) {
-        reject(httpError(400, 'the request body is not JSON: ' + err.message))
+        reject(httpError(400, 'the request body is not JSON: ' + err.message, true))
       }
     })
   })
@@ -324,10 +380,23 @@ function findRoute (method, path) {
   return null
 }
 
+// The name the caller used for this server, without the port.
+const LOCAL_HOSTS = new Set(['127.0.0.1', 'localhost', '[::1]'])
+function isLocalHost (header) {
+  const host = String(header || '').toLowerCase()
+  const port = host.lastIndexOf(':')
+  const name = port > host.lastIndexOf(']') ? host.slice(0, port) : host
+  return LOCAL_HOSTS.has(name)
+}
+
 const server = http.createServer(async (req, res) => {
   const path = stripTrailingSlashes((req.url || '').split('?')[0])
   const abort = new AbortController()
   res.on('close', () => { if (!res.writableEnded) abort.abort() })
+  if (!isLocalHost(req.headers.host)) {
+    send(res, 403, { error: { message: 'the shim answers only requests addressed to 127.0.0.1 or localhost', type: 'invalid_request_error' } })
+    return
+  }
   const handler = findRoute(req.method, path)
   if (!handler) {
     send(res, 404, { error: { message: `not served by the shim: ${req.method} ${path}`, type: 'invalid_request_error' } })
@@ -339,7 +408,7 @@ const server = http.createServer(async (req, res) => {
     if (abort.signal.aborted) return
     log('error ' + (err.status || 500) + ' ' + String(err.message).slice(0, 300))
     if (res.headersSent) res.end()
-    else send(res, err.status || 502, { error: { message: String(err.message), type: 'upstream_error' } })
+    else send(res, err.status || 502, { error: { message: String(err.message), type: err.local ? 'invalid_request_error' : 'upstream_error' } })
   }
 })
 server.listen(PORT, '127.0.0.1', () => log(`shim listening on 127.0.0.1:${server.address().port} -> ${UPSTREAM}`))

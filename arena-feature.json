@@ -5,7 +5,8 @@
   "version": "0.1.0",
   "summary": "Play Minecraft with mineflayer bots, including modded Forge 1.20.1 servers; bot skills; model gateway shim.",
   "homepage": "https://github.com/IvanSkainet/arena-minecraft",
-  "requires": { "node": ">=18" },
+  "requires": { "node": ">=22" },
+  "requires_comment": "Node 22 is what mineflayer needs; tools/responses_shim.js alone runs on Node 18+.",
   "optional": true,
   "provides": {
     "node_preload": "modcompat/preload.cjs",

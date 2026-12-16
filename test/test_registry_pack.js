@@ -1,6 +1,6 @@
 'use strict'
 // Unit check of registry-pack.js against a small synthetic pack.
-// Run: NM=<...>/node_modules/ node test_registry_pack.js   (needs minecraft-data, prismarine-registry, prismarine-recipe, prismarine-block)
+// Run: node test_registry_pack.js   (NM=<...>/node_modules/ to use another install)
 const assert = require('node:assert')
 const NM = process.env.NM || ''
 const applyPack = require('../modcompat/registry-pack')
@@ -9,7 +9,16 @@ const registry = require(NM + 'prismarine-registry')('1.20.1')
 
 const stone = data.blocksByName.stone; const note = data.blocksByName.note_block; const bed = data.blocksByName.white_bed
 const noteCount = note.maxStateId - note.minStateId + 1
-const noteMin = note.minStateId; const bedMin = bed.minStateId; const bedCount = bed.maxStateId - bed.minStateId + 1 // applyPack edits these objects in place
+const noteMin = note.minStateId
+const bedMin = bed.minStateId
+const bedCount = bed.maxStateId - bed.minStateId + 1 // applyPack edits these objects in place
+// a mod added three instruments to the note block (seen live: 1150 -> 1300 states);
+// the count follows from the properties, as in a real pack
+const noteProps = note.states.map(state => [state.name, state.type === 'bool' ? ['true', 'false'] : [...state.values]])
+noteProps[0][1].push('testmod_gong', 'testmod_horn', 'testmod_drum')
+const noteGrown = noteProps.reduce((n, [, values]) => n * values.length, 1)
+const shift = noteGrown - noteCount
+assert.deepStrictEqual([noteCount, noteGrown], [1150, 1300])
 const item = (n) => data.itemsByName[n].id
 const MOD_BLOCK = 1003; const MOD_ITEM = 1255; const MOD_PICK = 1256; const MOD_PLANKS = 1257
 const top = 30000
@@ -20,9 +29,9 @@ const pack = {
   shapes: [[], [[0, 0, 0, 1, 1, 1]], [[0, 0, 0, 1, 0.5, 1]]],
   blocks: [
     { n: 'minecraft:stone', id: stone.id, min: stone.minStateId, cnt: 1, def: stone.minStateId, props: [], hard: 1.5, res: 6, light: 0, filter: 15, occl: true, air: false, liquid: false, repl: false, need: true, tool: 'pickaxe', tier: 0, tags: [0], item: item('stone'), shape: 1 },
-    // a mod added a property to a vanilla block: 150 more states, everything after it shifts
-    { n: 'minecraft:note_block', id: note.id, min: note.minStateId, cnt: noteCount + 150, def: note.minStateId, props: [['instrument', ['harp']], ['note', ['0']], ['powered', ['true', 'false']], ['extra', ['a', 'b']]], hard: 0.8, res: 0.8, light: 0, filter: 15, occl: true, air: false, liquid: false, repl: false, need: false, tool: 'axe', tier: 0, tags: [], item: item('note_block'), shape: 1 },
-    { n: 'minecraft:white_bed', id: bed.id, min: bed.minStateId + 150, cnt: bed.maxStateId - bed.minStateId + 1, def: bed.defaultState + 150, props: [], hard: 0.2, res: 0.2, light: 0, filter: 0, occl: false, air: false, liquid: false, repl: false, need: false, tier: 0, tags: [], item: item('white_bed'), shape: 2 },
+    // more states in a vanilla block: everything registered after it shifts
+    { n: 'minecraft:note_block', id: note.id, min: note.minStateId, cnt: noteGrown, def: note.minStateId, props: noteProps, hard: 0.8, res: 0.8, light: 0, filter: 15, occl: true, air: false, liquid: false, repl: false, need: false, tool: 'axe', tier: 0, tags: [], item: item('note_block'), shape: 1 },
+    { n: 'minecraft:white_bed', id: bed.id, min: bed.minStateId + shift, cnt: bed.maxStateId - bed.minStateId + 1, def: bed.defaultState + shift, props: [], hard: 0.2, res: 0.2, light: 0, filter: 0, occl: false, air: false, liquid: false, repl: false, need: false, tier: 0, tags: [], item: item('white_bed'), shape: 2 },
     { n: 'testmod:ore', id: MOD_BLOCK, min: top, cnt: 2, def: top, props: [['lit', ['true', 'false']]], hard: 3, res: 3, light: 0, filter: 15, occl: true, air: false, liquid: false, repl: false, need: true, tool: 'pickaxe', tier: 2, tags: [0, 1], item: MOD_ITEM, shape: [1, 2] }
   ],
   items: [
@@ -47,13 +56,15 @@ assert.strictEqual(report.applied, true)
 assert.deepStrictEqual([report.blocks, report.states, report.items, report.entities, report.recipes, report.otherRecipes], [1, 2, 3, 1, 2, 1])
 assert.strictEqual(report.vanillaBlocksMoved, 2, 'note_block grew, white_bed shifted')
 assert.strictEqual(report.vanillaBlocksReshaped, 1)
+assert.deepStrictEqual([report.vanillaBlockIdsMoved, report.vanillaItemsMoved, report.vanillaEntitiesMoved], [0, 0, 0])
+assert.deepStrictEqual(note.states.map(state => state.num_values), [26, 25, 2], 'the grown block takes its properties from the pack')
 
 // state ids: vanilla ranges follow the server, modded states resolve to the modded block
-assert.strictEqual(data.blocksByStateId[noteMin + noteCount + 149].name, 'note_block')
-assert.strictEqual(data.blocksByStateId[bedMin + 150].name, 'white_bed')
-assert.strictEqual(data.blocksByStateId[bedMin + 150 + bedCount - 1].name, 'white_bed')
-assert.notStrictEqual((data.blocksByStateId[bedMin + 150 + bedCount] || {}).name, 'white_bed')
-assert.deepStrictEqual([bed.minStateId, bed.maxStateId], [bedMin + 150, bedMin + 150 + bedCount - 1])
+assert.strictEqual(data.blocksByStateId[noteMin + noteGrown - 1].name, 'note_block')
+assert.strictEqual(data.blocksByStateId[bedMin + shift].name, 'white_bed')
+assert.strictEqual(data.blocksByStateId[bedMin + shift + bedCount - 1].name, 'white_bed')
+assert.notStrictEqual(data.blocksByStateId[bedMin + shift + bedCount]?.name, 'white_bed')
+assert.deepStrictEqual([bed.minStateId, bed.maxStateId], [bedMin + shift, bedMin + shift + bedCount - 1])
 assert.strictEqual(data.blocksByStateId[top + 1].name, 'testmod:ore')
 assert.strictEqual(data.blocksByStateId[top + 2], undefined, 'states the pack does not know are left to registry-fallback')
 const ore = data.blocksByName['testmod:ore']
@@ -71,7 +82,7 @@ const lit = Block.fromStateId(top + 1, 0)
 assert.strictEqual(lit.name, 'testmod:ore')
 assert.deepStrictEqual(lit.shapes, [[0, 0, 0, 1, 0.5, 1]])
 assert.deepStrictEqual(lit.getProperties(), { lit: false })
-assert.strictEqual(Block.fromStateId(bedMin + 150, 0).name, 'white_bed')
+assert.strictEqual(Block.fromStateId(bedMin + shift, 0).name, 'white_bed')
 
 // recipes: the static table is replaced; variants follow what the bot holds
 const { Recipe } = require(NM + 'prismarine-recipe')(registry)

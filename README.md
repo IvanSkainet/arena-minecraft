@@ -17,20 +17,22 @@ What is here:
 
 ## Quick start (Windows, Mindcraft, modded Forge 1.20.1 world)
 
-1. Have Node 18+ and a Mindcraft checkout with its dependencies installed.
-2. Export a registry pack for the modpack once (see `modcompat/README.md`) and put it in `packs/`.
+1. Have Node 22+ (mineflayer needs it; the shim alone runs on Node 18+) and a Mindcraft checkout with its dependencies installed.
+2. Export a registry pack for the modpack once (see `modcompat/README.md`) and copy it to `packs/<modpack>.json`.
 3. If your model gateway only serves streaming `/v1/responses`, start the shim:
    `launch\run_shim.ps1 -Upstream https://gateway.example/v1 -KeyFile C:\path\key.txt`
 4. Make a profile: `node launch\make_profile.js <mindcraft dir> sol.json Sol <model> http://127.0.0.1:8790/v1`
 5. Open the world to LAN and start the bot:
    `launch\run_mindcraft.ps1 -Mindcraft <dir> -Profile sol.json -Port <LAN port> -Pack packs\<modpack>.json -Mods <instance>\mods -Insecure 1`
 
-For a vanilla world pass `-Modded 0`; the skills still work.
+For a vanilla world pass `-Modded 0`; the skills still work. Relative paths are
+resolved from the directory you call the launcher from, and a path that does
+not exist stops the launch.
 
 ## The preload
 
 ```
-NODE_OPTIONS=--require=<absolute path>/modcompat/preload.cjs
+NODE_OPTIONS=--require="<absolute path>/modcompat/preload.cjs"
 ARENA_MODCOMPAT=fml3                 # modded Forge server; leave unset for vanilla
 ARENA_REGISTRY_FILE=<pack>.json      # real blocks, items, recipes of the modpack
 ARENA_MODS_DIR=<instance>/mods       # optional
@@ -39,7 +41,10 @@ ARENA_ITEM_CATEGORIES=<file>.json    # optional: { "modid:item": "category" } co
 ```
 
 Nothing in mineflayer or in the application is edited, and child Node
-processes inherit the preload.
+processes inherit the preload. On Windows write the path with forward slashes
+(`C:/Users/me/arena-minecraft/modcompat/preload.cjs`): the quotes keep a path
+with spaces together, and inside them Node reads a backslash as an escape
+character.
 
 ## Skills
 
@@ -47,11 +52,20 @@ processes inherit the preload.
 
 - `await bot.arena.sortChests({ radius: 12 })` looks into every chest and barrel
   nearby, gives each category a home container (the one that already holds
-  most of it) and carries misplaced stacks there. Returns
-  `{ ok, moved, left, containers, summary }`. The bot's own inventory is never
-  deposited. Categories: `blocks`, `materials`, `ingredients`, `food`, `gear`;
-  with fewer containers than categories the small ones share with `ingredients`.
-- `bot.arena.categoryOf('modid:item')` returns the category of an item.
+  most of it) and carries misplaced stacks there. The bot's own inventory is
+  never deposited. Categories: `blocks`, `materials`, `ingredients`, `food`,
+  `gear`. With fewer containers than categories the largest categories keep a
+  container each and the rest move in together: with `ingredients` when it is
+  among them (it then always keeps a container), otherwise with the smallest
+  category that kept one.
+  Returns `{ ok, moved, left, stranded, truncated, containers, summary }`:
+  `left` is the number of stacks still out of place (a full container),
+  `stranded` the number of items the bot took and could not put anywhere
+  (they stay in its inventory), `truncated` is true when there were more than
+  128 containers and only the nearest 128 were sorted. `ok` is true only when
+  all three are clear and the work was not interrupted.
+- `bot.arena.categoryOf('modid:item')` returns the category of an item
+  (`'stone'` and `'minecraft:stone'` both work).
 
 With a registry pack the categories come from item tags, tool kinds, armor
 slots and block shapes; without one they come from the static tables and from
@@ -68,12 +82,20 @@ that.
 answered from one **streaming** Responses call upstream. It exists because
 some gateways disable `/v1/chat/completions` and fail non-streaming
 `/v1/responses`, while most tools (Mindcraft with a custom URL) only speak
-chat completions. It applies `stop` sequences itself and reads the API key
-from a file without logging it.
+chat completions. It applies `stop` sequences itself, passes `temperature`
+and `top_p` on (and repeats the call without one that the model refuses), and
+reads the API key from a file without logging it.
+
+It does not translate tool (function) calling: a chat request with `tools` is
+refused with 400 instead of being answered as if it had none. It does not
+serve `/v1/embeddings`. Because it spends your key, it answers only requests
+addressed to `127.0.0.1`, `localhost` or `[::1]` whose body is
+`application/json`, which a web page in your browser cannot send to it.
 
 Such gateways refuse requests when their queue is full. A refusal (429, or
 "concurrency limit" reported inside the stream) comes back at once and is
-retried up to eight times with short pauses; a 5xx is retried three times.
+retried up to eight times with short pauses; HTTP 500, 502, 503 and 504 are
+retried three times; any other status goes back to the caller at once.
 Each answered request leaves one line in the log:
 
 ```
@@ -104,13 +126,20 @@ Connector, Immersive Portals 3.3.7), LAN world, 2026-12-16:
 - Modded storage with its own window type (only chests and barrels, vanilla or tagged `forge:chests` / `forge:barrels`).
 - The command tree (`declare_commands`) is dropped; picking up dropped items is unreliable.
 - `sortChests` called by a language model from Mindcraft (the skill itself was run directly).
+- A server that numbers vanilla blocks, items or entities differently from vanilla:
+  the registry pack renumbers them and that is covered by tests, but the
+  modpack above keeps vanilla ids, so it was never seen live.
+- Tool tiers that a mod defines itself (its own `needs_*_tool` tag): such blocks
+  are treated as needing no particular tier.
+- `launch/run_mindcraft.ps1` and `launch/make_profile.js` as they are here: the
+  live runs used earlier copies of them.
 
 ## Tests
 
 ```
 npm ci
-npm test        # five test files, no Minecraft server needed
-npm run lint    # JavaScript Standard Style
+npm test        # eight test files, no Minecraft server needed
+npm run lint    # ESLint with the neostandard rules (JavaScript Standard Style)
 ```
 
 To test against the packages of an installed application instead, point `NM`

@@ -7,7 +7,12 @@
 // item-category.js.
 //
 //   const result = await sortChests(bot, { radius: 12 })
-//   result.summary   text for a person or a language model
+//   result.summary     text for a person or a language model
+//   result.ok          everything is in its place (false too when there was nothing to sort between)
+//   result.moved       items carried to their home container
+//   result.left        stacks still in a wrong container
+//   result.stranded    items left in the bot's inventory: no container took them
+//   result.truncated   there were more containers than the sorter handles at once
 //
 // Steps: look into every container; give each category a home (the container
 // that already holds most of it); then carry misplaced stacks to their home.
@@ -19,6 +24,7 @@ const CONTAINER_NAMES = /(^|:)(chest|trapped_chest|barrel)$/
 const CONTAINER_TAGS = /^(forge|c):(chests|barrels)(\/(wooden|trapped))?$/
 const NOT_CONTAINER = /ender_chest/
 const MAX_ROUNDS = 12
+const MAX_CONTAINERS = 128
 const SHARED_CATEGORY = 'ingredients'
 
 function isContainer (block, registry) {
@@ -47,6 +53,17 @@ function goalNear (pos, range) {
     hasChanged () { return false },
     isValid () { return true }
   }
+}
+
+// Where the other half of a double chest is. The halves are named from the
+// chest's own point of view: the partner of a 'left' half is clockwise of the
+// direction the chest faces, the partner of a 'right' half counter-clockwise.
+const CLOCKWISE = { north: [1, 0], east: [0, 1], south: [-1, 0], west: [0, -1] }
+function partnerOf (pos, props) {
+  const step = CLOCKWISE[props.facing]
+  if (!step || (props.type !== 'left' && props.type !== 'right')) return null
+  const sign = props.type === 'left' ? 1 : -1
+  return pos.offset(step[0] * sign, 0, step[1] * sign)
 }
 
 const sleep = (ms) => new Promise(resolve => setTimeout(resolve, ms))
@@ -83,17 +100,22 @@ function planCategories (totals, capacity) {
 }
 
 class Sorter {
+  lines = []
+  merged = {} // category without a container -> the category it shares with
+  full = new Set() // containers that refused a deposit
+  moved = 0 // items that reached their home
+  stranded = 0 // items taken out that could be put nowhere: they stay with the bot
+  truncated = false // more containers around than MAX_CONTAINERS
+
   constructor (bot, opts) {
     this.bot = bot
     this.registry = bot.registry
     this.radius = opts.radius || 12
     this.reach = opts.reach || 3
     this.overrides = opts.overrides || null
+    // pause after opening a container, for its contents to arrive; and a shorter one after closing
+    this.settleMs = opts.settleMs ?? 150
     this.opts = opts
-    this.lines = []
-    this.merged = {}
-    this.full = new Set() // containers that refused a deposit
-    this.moved = 0
   }
 
   say (text) {
@@ -127,7 +149,7 @@ class Sorter {
     const block = this.bot.blockAt(box.pos)
     if (!isContainer(block, this.registry)) throw new Error('the container at ' + posKey(box.pos) + ' is gone')
     const window = await this.bot.openContainer(block)
-    await sleep(150) // let the slot contents arrive
+    await sleep(this.settleMs)
     return window
   }
 
@@ -135,24 +157,29 @@ class Sorter {
   async close (box, window) {
     box.items = readItems(window)
     window.close()
-    await sleep(100)
+    await sleep(Math.round(this.settleMs * 2 / 3))
   }
 
-  // A double chest is two blocks and one inventory: only its left half is listed.
+  // A double chest is two blocks and one inventory: it is listed once, by its
+  // left half, or by the right one when the left half is outside the radius.
   findBoxes () {
     const bot = this.bot
     const found = bot.findBlocks({
       matching: (block) => isContainer(block, this.registry),
       maxDistance: this.radius,
-      count: 128,
+      count: MAX_CONTAINERS + 1,
       useExtraInfo: true
     })
+    this.truncated = found.length > MAX_CONTAINERS
+    const nearest = found.slice(0, MAX_CONTAINERS)
+    const listed = new Set(nearest.map(posKey))
     const boxes = []
-    for (const pos of found) {
+    for (const pos of nearest) {
       const block = bot.blockAt(pos)
       const props = block.getProperties ? block.getProperties() : {}
-      if (props.type === 'right') continue
-      boxes.push({ pos, name: block.name, double: props.type === 'left', items: [], category: null })
+      const partner = partnerOf(pos, props)
+      if (props.type === 'right' && partner && listed.has(posKey(partner))) continue
+      boxes.push({ pos, name: block.name, double: Boolean(partner), items: [], category: null })
     }
     const distance = (box) => bot.entity.position.distanceTo(box.pos)
     return boxes.sort((a, b) => distance(a) - distance(b))
@@ -246,7 +273,9 @@ class Sorter {
       try {
         await window.deposit(stack[0], null, stack[1])
       } catch (err) {
+        // mineflayer throws when the container has no room for all of it
         this.full.add(target)
+        this.say(`${target.name} at ${posKey(target.pos)} takes no more: ${errorText(err)}`)
       }
       const put = Math.max(0, countOf(window, stack[0]) - before)
       stack[1] -= put
@@ -272,26 +301,27 @@ class Sorter {
     return placed
   }
 
-  // Whatever found no room goes back where it came from.
+  // Whatever found no room goes back where it came from. What cannot go back
+  // either stays with the bot and is counted as stranded.
   async giveBack (box, carried) {
     const back = [...carried.values()].flat().filter(stack => stack[1] > 0)
     if (!back.length) return
-    let window
+    let window = null
     try {
       window = await this.open(box)
     } catch (err) {
       this.say(`Could not return items to ${posKey(box.pos)}: ${errorText(err)}`)
-      return
     }
     for (const stack of back) {
       try {
-        await window.deposit(stack[0], null, stack[1])
-        stack[1] = 0
+        if (window) await window.deposit(stack[0], null, stack[1])
+        else throw new Error('the container cannot be opened')
       } catch (err) {
-        this.say(`${this.registry.items[stack[0]].name} x${stack[1]} stays with the bot: no room anywhere`)
+        this.stranded += stack[1]
+        this.say(`${this.registry.items[stack[0]].name} x${stack[1]} stays with the bot: ${errorText(err)}`)
       }
     }
-    await this.close(box, window)
+    if (window) await this.close(box, window)
   }
 
   // One pass over all containers. Returns how many items reached their home.
@@ -323,13 +353,27 @@ class Sorter {
       const list = Object.entries(counts).map(([name, n]) => `${name} x${n}`).join(', ')
       this.say(`${box.category} @ ${posKey(box.pos)}: ${list || 'empty'}`)
     }
+    if (this.stranded) this.say(`${this.stranded} items could not be put anywhere and are in the bot's inventory.`)
+    if (this.truncated) this.say(`More than ${MAX_CONTAINERS} containers around: only the nearest ${MAX_CONTAINERS} were sorted.`)
     this.say(`${this.stopped() ? 'Stopped' : 'Done'}. Moved ${this.moved} items; ${left} stacks still misplaced.`)
     return left
   }
 
+  result (boxes, ok, left) {
+    return {
+      ok,
+      containers: boxes,
+      moved: this.moved,
+      left,
+      stranded: this.stranded,
+      truncated: this.truncated,
+      summary: this.lines.join('\n')
+    }
+  }
+
   nothingToDo (boxes, text) {
     this.say(text)
-    return { ok: false, containers: boxes, moved: 0, left: 0, summary: this.lines.join('\n') }
+    return this.result(boxes, false, 0)
   }
 
   async run () {
@@ -339,6 +383,10 @@ class Sorter {
 
     const usable = await this.inspect(boxes)
     if (usable.length < 2) return this.nothingToDo(boxes, 'Fewer than two containers could be opened.')
+    if (usable.every(box => box.items.length === 0)) {
+      this.say('All containers are empty: nothing to sort.')
+      return this.result(boxes, !this.truncated, 0)
+    }
 
     this.assignHomes(usable)
     for (let round = 0; round < MAX_ROUNDS && !this.stopped(); round++) {
@@ -347,7 +395,8 @@ class Sorter {
       if (placed === 0) break
     }
     const left = this.report(usable)
-    return { ok: left === 0 && !this.stopped(), containers: boxes, moved: this.moved, left, summary: this.lines.join('\n') }
+    const complete = left === 0 && this.stranded === 0 && !this.truncated && !this.stopped()
+    return this.result(boxes, complete, left)
   }
 }
 
@@ -358,3 +407,4 @@ function sortChests (bot, opts = {}) {
 module.exports = sortChests
 module.exports.isContainer = isContainer
 module.exports.planCategories = planCategories
+module.exports.partnerOf = partnerOf
