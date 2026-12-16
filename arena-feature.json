@@ -1,0 +1,15 @@
+{
+  "$comment": "Draft manifest for the optional-features manager proposed for Arena Agent. The format is not final.",
+  "id": "minecraft",
+  "name": "Minecraft module",
+  "version": "0.1.0",
+  "summary": "Play Minecraft with mineflayer bots, including modded Forge 1.20.1 servers; bot skills; model gateway shim.",
+  "homepage": "https://github.com/IvanSkainet/arena-minecraft",
+  "requires": { "node": ">=18" },
+  "optional": true,
+  "provides": {
+    "node_preload": "modcompat/preload.cjs",
+    "tools": ["tools/responses_shim.js", "tools/chat_probe.js", "tools/sort_probe.js"],
+    "launchers": ["launch/run_mindcraft.ps1", "launch/run_shim.ps1"]
+  }
+}
