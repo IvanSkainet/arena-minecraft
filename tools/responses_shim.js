@@ -233,6 +233,24 @@ function refusedOption (err, body) {
   return SAMPLING.find(name => name in body && String(err.message).includes(name)) || null
 }
 
+// What to do about a failed call: change the request, wait, or give up
+// (rethrows `err`). `tried` counts the retries made so far, per kind.
+async function recover (err, body, tried, signal) {
+  if (signal.aborted) throw err
+  const option = refusedOption(err, body)
+  if (option) {
+    log(`the model does not accept ${option}: repeating the call without it`)
+    delete body[option]
+    return
+  }
+  const kind = err.status === 429 ? 429 : 'other'
+  const delays = RETRY_DELAYS_MS[kind]
+  if (!RETRY_STATUS.has(err.status) || tried[kind] >= delays.length) throw err
+  log(`retry ${tried[429] + tried.other + 1} after ${err.status} (in flight ${active}): ${String(err.message).slice(0, 120)}`)
+  await pause(delays[tried[kind]++], signal)
+  if (signal.aborted) throw err
+}
+
 async function callUpstream (body, signal) {
   const started = Date.now()
   const tried = { 429: 0, other: 0 }
@@ -245,19 +263,7 @@ async function callUpstream (body, signal) {
         result.timing.before = result.timing.started - started
         return result
       } catch (err) {
-        if (signal.aborted) throw err
-        const option = refusedOption(err, body)
-        if (option) {
-          log(`the model does not accept ${option}: repeating the call without it`)
-          delete body[option]
-          continue
-        }
-        const kind = err.status === 429 ? 429 : 'other'
-        const delays = RETRY_DELAYS_MS[kind]
-        if (!RETRY_STATUS.has(err.status) || tried[kind] >= delays.length) throw err
-        log(`retry ${tried[429] + tried.other + 1} after ${err.status} (in flight ${active}): ${String(err.message).slice(0, 120)}`)
-        await pause(delays[tried[kind]++], signal)
-        if (signal.aborted) throw err
+        await recover(err, body, tried, signal)
       }
     }
   } finally {

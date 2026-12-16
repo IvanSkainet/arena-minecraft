@@ -12,11 +12,14 @@ const script = path.join(__dirname, '..', 'launch', 'make_profile.js')
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'arena launch ')) // with a space on purpose
 const run = (...args) => spawnSync(process.execPath, [script, ...args], { encoding: 'utf8' })
 
+// Windows PowerShell by its full path, so the test does not depend on PATH.
+const POWERSHELL = path.join(process.env.SystemRoot || String.raw`C:\Windows`, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
+
 // The PowerShell launchers against a made-up Mindcraft whose main.js reports
 // what it was started with. Windows only; the folder name has a space.
 function powershell (cwd, file, args, env = {}) {
   const launcher = path.join(__dirname, '..', 'launch', file)
-  return spawnSync('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', launcher, ...args], { cwd, encoding: 'utf8', env: { ...process.env, ...env } })
+  return spawnSync(POWERSHELL, ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', launcher, ...args], { cwd, encoding: 'utf8', env: { ...process.env, ...env } })
 }
 
 function launchers () {
@@ -41,7 +44,7 @@ function launchers () {
   fs.writeFileSync(path.join(dir, 'init.txt'), ' Hello from the init file. \n')
   fs.mkdirSync(path.join(dir, 'mods'))
   const read = () => JSON.parse(fs.readFileSync(report, 'utf8'))
-  const base = ['-Mindcraft', 'mindcraft', '-Profile', 'bot.json', '-Port', '4242', '-Log', 'logs\\run.log']
+  const base = ['-Mindcraft', 'mindcraft', '-Profile', 'bot.json', '-Port', '4242', '-Log', String.raw`logs\run.log`]
 
   // relative paths, called from a directory that is not the checkout
   let r = powershell(dir, 'run_mindcraft.ps1', [...base, '-Pack', 'pack.json', '-Mods', 'mods', '-InitFile', 'init.txt', '-Insecure', '1'])
@@ -58,7 +61,7 @@ function launchers () {
 
   // a vanilla launch does not inherit what an earlier modded one left in the session
   fs.rmSync(report)
-  r = powershell(dir, 'run_mindcraft.ps1', [...base, '-Modded', '0'], { ARENA_MODCOMPAT: 'fml3', ARENA_REGISTRY_FILE: 'C:\\stale.json', ARENA_MODS_DIR: 'C:\\stale' })
+  r = powershell(dir, 'run_mindcraft.ps1', [...base, '-Modded', '0'], { ARENA_MODCOMPAT: 'fml3', ARENA_REGISTRY_FILE: String.raw`C:\stale.json`, ARENA_MODS_DIR: String.raw`C:\stale` })
   assert.strictEqual(r.status, 7, r.stdout + r.stderr)
   seen = read()
   assert.deepStrictEqual([seen.preloaded, seen.modcompat, seen.pack, seen.mods], [true, null, null, null])

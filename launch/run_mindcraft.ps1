@@ -3,7 +3,7 @@
 # Relative paths are taken from the directory the script is called from.
 param(
   [Parameter(Mandatory = $true)][string]$Mindcraft,  # path to the Mindcraft checkout
-  [Parameter(Mandatory = $true)][string]$Profile,    # path to the bot profile (.json)
+  [Parameter(Mandatory = $true)][Alias("Profile")][string]$BotProfile,  # -Profile: path to the bot profile (.json)
   [string]$Port = "25565",
   [string]$Version = "1.20.1",
   [string]$Modded = "1",                             # 1: Forge FML3 server, 0: vanilla (skills only)
@@ -30,7 +30,7 @@ function Set-OrClear([string]$Name, [string]$Value) {
 
 # Everything is resolved before the working directory changes.
 $Mindcraft = Resolve-Input $Mindcraft "Mindcraft checkout"
-$Profile = Resolve-Input $Profile "Profile"
+$BotProfile = Resolve-Input $BotProfile "Profile"
 if ($Pack) { $Pack = Resolve-Input $Pack "Registry pack" }
 if ($Mods) { $Mods = Resolve-Input $Mods "Mods folder" }
 if ($InitFile) { $InitFile = Resolve-Input $InitFile "Init file" }
@@ -56,7 +56,7 @@ $env:NODE_OPTIONS = '--require="' + $preload.Replace('\', '/') + '"'
 $init = "You have joined a Minecraft world as a teammate of the human players. Say a short hello."
 if ($InitFile) { $init = (Get-Content -LiteralPath $InitFile -Raw -Encoding UTF8).Trim() }
 $settings = @{
-    profiles = @($Profile)
+    profiles = @($BotProfile)
     port = [int]$Port
     minecraft_version = $Version
     init_message = $init

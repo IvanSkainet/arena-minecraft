@@ -216,47 +216,57 @@ function remapRecipe (recipe, ids) {
 // Vanilla items changed their numeric ids (ids: Map old -> new): every static
 // table that names an item by id is brought in line. Runs before blocks and
 // recipes from the pack are applied, so those see the final ids.
-function remapItemIds (data, ids) {
-  for (const [name, speeds] of Object.entries(data.materials || {})) data.materials[name] = rekeyed(speeds, ids)
-  for (const block of data.blocksArray || []) {
+function remapBlocks (blocks, ids) {
+  for (const block of blocks) {
     if (block.harvestTools) block.harvestTools = rekeyed(block.harvestTools, ids)
     if (block.drops) block.drops = block.drops.map(drop => typeof drop === 'number' ? moved(ids, drop) : drop)
   }
-  if (data.foods) {
-    const foods = Object.values(data.foods)
-    for (const key of Object.keys(data.foods)) delete data.foods[key]
-    for (const food of foods) {
-      food.id = moved(ids, food.id)
-      data.foods[food.id] = food
-    }
+}
+
+function remapFoods (table, ids) {
+  const foods = Object.values(table)
+  for (const key of Object.keys(table)) delete table[key]
+  for (const food of foods) {
+    food.id = moved(ids, food.id)
+    table[food.id] = food
   }
-  if (data.recipes) {
-    const recipes = Object.entries(data.recipes)
-    for (const [key] of recipes) delete data.recipes[key]
-    for (const [key, list] of recipes) {
-      list.forEach(recipe => remapRecipe(recipe, ids))
-      data.recipes[moved(ids, Number(key))] = list
-    }
+}
+
+function remapRecipes (table, ids) {
+  const recipes = Object.entries(table)
+  for (const [key] of recipes) delete table[key]
+  for (const [key, list] of recipes) {
+    list.forEach(recipe => remapRecipe(recipe, ids))
+    table[moved(ids, Number(key))] = list
   }
+}
+
+function remapItemIds (data, ids) {
+  const materials = data.materials || {}
+  for (const [name, speeds] of Object.entries(materials)) materials[name] = rekeyed(speeds, ids)
+  remapBlocks(data.blocksArray || [], ids)
+  if (data.foods) remapFoods(data.foods, ids)
+  if (data.recipes) remapRecipes(data.recipes, ids)
+}
+
+// { kind: [pack items] } for every tool kind in the pack.
+function toolsByKind (packItems) {
+  const tools = {}
+  for (const packItem of packItems) {
+    if (!packItem.tool) continue
+    if (!tools[packItem.tool]) tools[packItem.tool] = []
+    tools[packItem.tool].push(packItem)
+  }
+  return tools
 }
 
 // Returns { byId: Map(id -> pack item), tools: { kind: [pack items] } }.
 function applyItems (data, pack, report) {
   const tagNames = pack.itemTags || []
-  const byId = new Map()
-  const tools = {}
+  const byId = new Map(pack.items.map(packItem => [packItem.id, packItem]))
+  const tools = toolsByKind(pack.items)
   const moves = []
-  const modded = []
-  for (const packItem of pack.items) {
-    byId.set(packItem.id, packItem)
-    if (packItem.tool) {
-      if (!tools[packItem.tool]) tools[packItem.tool] = []
-      tools[packItem.tool].push(packItem)
-    }
-    if (!isVanilla(packItem.n)) {
-      modded.push(packItem)
-      continue
-    }
+  for (const packItem of pack.items.filter(packItem => isVanilla(packItem.n))) {
     const known = data.itemsByName[shortName(packItem.n)]
     if (!known) continue
     if (known.id !== packItem.id) moves.push([known, packItem.id])
@@ -270,8 +280,8 @@ function applyItems (data, pack, report) {
     remapItemIds(data, ids)
   }
   report.vanillaItemsMoved = moves.length
-  for (const packItem of modded) {
-    if (data.itemsByName[packItem.n]) continue
+  for (const packItem of pack.items) {
+    if (isVanilla(packItem.n) || data.itemsByName[packItem.n]) continue
     addModdedItem(data, packItem, tagNames)
     report.items++
   }
