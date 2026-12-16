@@ -1,7 +1,7 @@
 'use strict'
 // sort-chests.js against a fake bot: containers are plain arrays, no server.
 // Run: NM=<...>/node_modules/ node test_sort_chests.js   (needs minecraft-data, vec3)
-const assert = require('assert')
+const assert = require('node:assert')
 const NM = process.env.NM || ''
 const data = require(NM + 'minecraft-data')('1.20.1')
 const { Vec3 } = require(NM + 'vec3')
@@ -95,6 +95,21 @@ async function main () {
   const blocksBox = t.boxes.find(b => names(b).includes('cobblestone'))
   assert.deepStrictEqual(names(blocksBox), ['cobblestone', 'dirt', 'oak_planks', 'stone'])
   assert.match(r.summary, /shares a container with ingredients/)
+
+  // no ingredients at all: every category without a container moves in with the
+  // smallest one that has a container (and not with another homeless one)
+  assert.deepStrictEqual(sortChests.planCategories({ blocks: 9, materials: 5, food: 3, gear: 1 }, 2), { wanted: ['blocks', 'materials'], merged: { food: 'materials', gear: 'materials' } })
+  assert.deepStrictEqual(sortChests.planCategories({ blocks: 9, ingredients: 1, food: 3, gear: 2 }, 2), { wanted: ['blocks', 'ingredients'], merged: { food: 'ingredients', gear: 'ingredients' } })
+  assert.deepStrictEqual(sortChests.planCategories({ blocks: 2, ingredients: 9, food: 3 }, 3), { wanted: ['ingredients', 'food', 'blocks'], merged: {} })
+  assert.deepStrictEqual(sortChests.planCategories({ ingredients: 1, blocks: 5, food: 3 }, 1), { wanted: ['ingredients'], merged: { blocks: 'ingredients', food: 'ingredients' } })
+  t = makeBot([
+    { items: [['cobblestone', 64], ['stone', 10], ['dirt', 5], ['bread', 5], ['iron_sword', 1]] },
+    { items: [['iron_ingot', 4], ['gold_ingot', 4], ['oak_planks', 3], ['apple', 2]] }
+  ])
+  r = await sortChests(t.bot, {})
+  assert.strictEqual(r.left, 0, r.summary)
+  assert.deepStrictEqual(names(t.boxes[0]), ['cobblestone', 'dirt', 'oak_planks', 'stone'])
+  assert.deepStrictEqual(names(t.boxes[1]), ['apple', 'bread', 'gold_ingot', 'iron_ingot', 'iron_sword'])
 
   // a double chest is one container; overrides decide the category
   t = makeBot([

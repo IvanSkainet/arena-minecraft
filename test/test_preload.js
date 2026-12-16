@@ -1,51 +1,146 @@
-// Run: ARENA_MODCOMPAT=fml3 NODE_OPTIONS=--require=<abs path>/preload.cjs NM=<...>/node_modules/ node test_preload.js
-// Local self-check: a fake nmp 1.20.1 server that speaks the Immersive Portals
-// wire changes as read from the mod sources. Proves the adapter matches that
-// reading; it does NOT prove the reading matches a real server.
-// NM: a node_modules directory that has mineflayer installed (with its trailing slash).
+'use strict'
+// The preload against a fake minecraft-protocol 1.20.1 server that speaks the
+// Immersive Portals wire changes as read from the mod sources. This proves the
+// adapter matches that reading; it does NOT prove the reading matches a real
+// server (that was checked live, see README).
+// Run: ARENA_MODCOMPAT=fml3 NODE_OPTIONS=--require=<abs path>/preload.cjs node test_preload.js
+// NM: optional node_modules directory with mineflayer (with its trailing slash).
+const assert = require('node:assert')
 const NM = process.env.NM || ''
-const mc = require(NM + 'minecraft-protocol'); const mineflayer = require(NM + 'mineflayer')
-const mcData = require(NM + 'minecraft-data')('1.20.1'); const nbt = require(NM + 'prismarine-nbt')
-const Chunk = require(NM + 'prismarine-chunk')('1.20.1'); const Vec3 = require(NM + 'vec3')
-const vi = (v) => { const o = []; v >>>= 0; do { let b = v & 127; v >>>= 7; if (v) b |= 128; o.push(b) } while (v); return Buffer.from(o) }
-const i32 = (v) => { const b = Buffer.alloc(4); b.writeInt32BE(v); return b }
-const str = (s) => Buffer.concat([vi(Buffer.byteLength(s)), Buffer.from(s)])
-const server = mc.createServer({ 'online-mode': false, port: 25599, version: '1.20.1', host: '127.0.0.1' })
-const got = []; let fail = null
-function chunkPacket (blockName) {
-  const ch = new Chunk({ minY: -64, worldHeight: 384 }); const sid = mcData.blocksByName[blockName].defaultState
-  for (let x = 0; x < 16; x++) for (let z = 0; z < 16; z++) for (let y = 0; y < 64; y++) ch.setBlockStateId(new Vec3(x, y, z), (blockName === 'stone' && y === 63) ? 33283 : sid)
-  const l = ch.dumpLight()
-  return { x: 0, z: 0, heightmaps: nbt.comp({ MOTION_BLOCKING: nbt.longArray(Array.from({ length: 37 }, () => [0, 0])) }), chunkData: ch.dump(), blockEntities: [], skyLightMask: l.skyLightMask, blockLightMask: l.blockLightMask, emptySkyLightMask: l.emptySkyLightMask, emptyBlockLightMask: l.emptyBlockLightMask, skyLight: l.skyLight, blockLight: l.blockLight, trustEdges: true }
+const mc = require(NM + 'minecraft-protocol')
+const mineflayer = require(NM + 'mineflayer')
+const mcData = require(NM + 'minecraft-data')('1.20.1')
+const nbt = require(NM + 'prismarine-nbt')
+const Chunk = require(NM + 'prismarine-chunk')('1.20.1')
+const Item = require(NM + 'prismarine-item')('1.20.1')
+const { Vec3 } = require(NM + 'vec3')
+
+const OVERWORLD = 5 // integer ids the fake server gives to dimensions
+const NETHER = 7
+const UNKNOWN_STATE = 33283 // beyond every vanilla block state id
+const CUSTOM_PAYLOAD = 0x17
+const MOVE_SIZES = { position: 30, position_look: 38, look: 14, flying: 6 } // vanilla size + int32
+const TOP = new Vec3(8, 63, 8)
+
+function varInt (value) {
+  const out = []
+  let rest = value >>> 0
+  do {
+    let byte = rest & 127
+    rest >>>= 7
+    if (rest) byte |= 128
+    out.push(byte)
+  } while (rest)
+  return Buffer.from(out)
 }
-server.on('playerJoin', (cl) => {
-  const ser = server.serializer; const raw = (name, params) => ser.createPacketBuffer({ name, params })
-  const payload = (channel, body) => cl.writeRaw(Buffer.concat([vi(0x17), str(channel), body]))
-  const rd = (dim, name, params) => { const b = raw(name, params); const id = b[0]; payload('imm_ptl:rd', Buffer.concat([i32(dim), i32(id), b.subarray(1)])) }
-  const sync = nbt.writeUncompressed(nbt.comp({ intids: nbt.comp({ 'minecraft:overworld': nbt.int(5), 'minecraft:the_nether': nbt.int(7) }) }), 'big')
-  payload('imm_ptl:dim_sync', sync)
-  cl.write('login', { ...mcData.loginPacket, entityId: 1, worldName: 'minecraft:overworld', worldType: 'minecraft:overworld', gameMode: 0, previousGameMode: -1 })
-  rd(7, 'map_chunk', chunkPacket('diamond_block'))
-  rd(5, 'map_chunk', chunkPacket('stone'))
-  cl.writeRaw(Buffer.concat([raw('position', { x: 8, y: 64, z: 8, yaw: 0, pitch: 0, flags: 0, teleportId: 1 }), i32(5)]))
-  cl.write('update_health', { health: 20, food: 20, foodSaturation: 5 })
-  cl.on('packet', (data, meta, buf, full) => { if (['position', 'position_look', 'look', 'flying'].includes(meta.name)) got.push({ name: meta.name, len: full.length, tail: full.readInt32BE(full.length - 4) }) })
+function int32 (value) {
+  const buffer = Buffer.alloc(4)
+  buffer.writeInt32BE(value)
+  return buffer
+}
+const string = (text) => Buffer.concat([varInt(Buffer.byteLength(text)), Buffer.from(text)])
+
+// A chunk filled up to y = 63; `topState` replaces the top layer.
+function chunkPacket (blockName, topState) {
+  const chunk = new Chunk({ minY: -64, worldHeight: 384 })
+  const state = mcData.blocksByName[blockName].defaultState
+  for (let x = 0; x < 16; x++) {
+    for (let z = 0; z < 16; z++) {
+      for (let y = 0; y < 64; y++) chunk.setBlockStateId(new Vec3(x, y, z), y === 63 && topState ? topState : state)
+    }
+  }
+  const light = chunk.dumpLight()
+  return {
+    x: 0,
+    z: 0,
+    heightmaps: nbt.comp({ MOTION_BLOCKING: nbt.longArray(Array.from({ length: 37 }, () => [0, 0])) }),
+    chunkData: chunk.dump(),
+    blockEntities: [],
+    skyLightMask: light.skyLightMask,
+    blockLightMask: light.blockLightMask,
+    emptySkyLightMask: light.emptySkyLightMask,
+    emptyBlockLightMask: light.emptyBlockLightMask,
+    skyLight: light.skyLight,
+    blockLight: light.blockLight,
+    trustEdges: true
+  }
+}
+
+const moves = [] // movement packets the server received
+let botError = null
+const server = mc.createServer({ 'online-mode': false, port: 0, version: '1.20.1', host: '127.0.0.1' })
+
+server.on('playerJoin', (client) => {
+  const raw = (name, params) => server.serializer.createPacketBuffer({ name, params })
+  const payload = (channel, body) => client.writeRaw(Buffer.concat([varInt(CUSTOM_PAYLOAD), string(channel), body]))
+  // a packet that belongs to a dimension, wrapped the way the mod does it
+  const redirected = (dimension, name, params) => {
+    const packet = raw(name, params)
+    payload('imm_ptl:rd', Buffer.concat([int32(dimension), int32(packet[0]), packet.subarray(1)]))
+  }
+  const dimensions = nbt.comp({ intids: nbt.comp({ 'minecraft:overworld': nbt.int(OVERWORLD), 'minecraft:the_nether': nbt.int(NETHER) }) })
+  payload('imm_ptl:dim_sync', nbt.writeUncompressed(dimensions, 'big'))
+  client.write('login', { ...mcData.loginPacket, entityId: 1, worldName: 'minecraft:overworld', worldType: 'minecraft:overworld', gameMode: 0, previousGameMode: -1 })
+  redirected(NETHER, 'map_chunk', chunkPacket('diamond_block')) // another dimension: must be ignored
+  redirected(OVERWORLD, 'map_chunk', chunkPacket('stone', UNKNOWN_STATE))
+  client.writeRaw(Buffer.concat([raw('position', { x: 8, y: 64, z: 8, yaw: 0, pitch: 0, flags: 0, teleportId: 1 }), int32(OVERWORLD)]))
+  client.write('update_health', { health: 20, food: 20, foodSaturation: 5 })
+  client.on('packet', (data, meta, buffer, full) => {
+    if (meta.name in MOVE_SIZES) moves.push({ name: meta.name, size: full.length, dimension: full.readInt32BE(full.length - 4) })
+  })
 })
+
+function check (bot) {
+  // skills are attached to every bot
+  assert.strictEqual(typeof bot.arena?.sortChests, 'function', 'bot.arena is missing')
+  assert.strictEqual(bot.arena.categoryOf('minecraft:stone'), 'blocks')
+
+  // the chunk of the bot's dimension arrived, the other one did not replace it
+  assert.strictEqual(bot.blockAt(new Vec3(8, 60, 8))?.name, 'stone')
+  // an unknown block state is a solid placeholder, and the bot stands on it
+  assert.strictEqual(bot.blockAt(TOP)?.name, 'modded_block')
+  assert.strictEqual(bot.world.getBlockType(TOP), 100000)
+  assert.ok(bot.entity.onGround, 'the bot is not on the ground')
+  assert.ok(Math.abs(bot.entity.position.y - 64) < 0.01, 'bot y is ' + bot.entity.position.y)
+
+  // lookups that used to throw
+  assert.strictEqual(new Item(5000, 2).name, 'modded_item_5000')
+  assert.strictEqual(mcData.biomes[999]?.name, 'modded_biome_999')
+  assert.strictEqual(mcData.blocksByStateId[1].name, 'stone', 'vanilla entries are untouched')
+  assert.strictEqual(mcData.itemsByName['minecraft:stone_pickaxe'], mcData.itemsByName.stone_pickaxe)
+  assert.strictEqual(mcData.itemsByName['minecraft:no_such_item'], undefined)
+
+  // every movement packet carries the dimension id
+  assert.ok(moves.length > 0, 'the server saw no movement packets')
+  const bad = moves.filter(move => move.size !== MOVE_SIZES[move.name] || move.dimension !== OVERWORLD)
+  assert.deepStrictEqual(bad, [])
+  const stats = bot._client._immPtl.stats
+  assert.ok(stats.rdSame >= 1 && stats.rdOther >= 1 && stats.posIn >= 1 && stats.moveOut >= 1, JSON.stringify(stats))
+  assert.strictEqual(botError, null)
+}
+
 server.on('listening', () => {
-  const bot = mineflayer.createBot({ host: '127.0.0.1', port: 25599, username: 'T', version: '1.20.1', auth: 'offline' })
-  let st = null
-  st = bot._client._immPtl || null
-  bot.on('error', (e) => { fail = 'bot error ' + e.message })
+  const bot = mineflayer.createBot({ host: '127.0.0.1', port: server.socketServer.address().port, username: 'T', version: '1.20.1', auth: 'offline' })
+  bot.on('error', (err) => { botError = err.message })
+  const finish = (code) => {
+    bot.quit()
+    server.close()
+    setTimeout(() => process.exit(code), 100)
+  }
+  const timer = setTimeout(() => {
+    console.log('RESULT FAIL no spawn in 8 s;', botError, '| moves', JSON.stringify(moves.slice(0, 2)))
+    finish(1)
+  }, 8000)
   bot.once('spawn', () => setTimeout(() => {
-    const b = bot.blockAt(new Vec3(8, 60, 8)); const top = bot.blockAt(new Vec3(8, 63, 8)); let type = null; try { type = bot.world.getBlockType(new Vec3(8, 63, 8)) } catch (e) { type = 'THROW ' + e.message }
-    const Item = require(NM + 'prismarine-item')('1.20.1'); const it = new Item(5000, 2)
-    console.log('top block', top && top.name, 'type', type, 'bot y', bot.entity.position.y.toFixed(2), 'onGround', bot.entity.onGround, '| item 5000 ->', it.name, '| biome 999 ->', mcData.biomes[999] && mcData.biomes[999].name, '| vanilla stone intact', mcData.blocksByStateId[1].name, Object.keys(mcData.items).length)
-    const exp = { position: 30, position_look: 38, look: 14, flying: 6 }
-    const bad = got.filter(g => g.len !== exp[g.name] || g.tail !== 5)
-    console.log('spawn ok; block at 8,60,8 =', b && b.name, '| move packets seen', got.length, JSON.stringify(got.slice(0, 3)), '| bad', bad.length, '| stats', JSON.stringify(st && st.stats))
-    const ok = top && top.name === 'modded_block' && type === 100000 && bot.entity.onGround && Math.abs(bot.entity.position.y - 64) < 0.01 && b && b.name === 'stone' && got.length > 0 && bad.length === 0 && !fail
-    console.log(ok ? 'RESULT PASS' : 'RESULT FAIL ' + (fail || ''))
-    process.exit(ok ? 0 : 1)
+    clearTimeout(timer)
+    try {
+      check(bot)
+      console.log('RESULT PASS')
+      finish(0)
+    } catch (err) {
+      console.error(err)
+      console.log('RESULT FAIL')
+      finish(1)
+    }
   }, 1500))
-  setTimeout(() => { console.log('RESULT FAIL no spawn in 8 s;', fail, '| move', JSON.stringify(got.slice(0, 2))); process.exit(1) }, 8000)
 })

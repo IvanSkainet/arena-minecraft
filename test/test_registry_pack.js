@@ -1,7 +1,7 @@
 'use strict'
 // Unit check of registry-pack.js against a small synthetic pack.
 // Run: NM=<...>/node_modules/ node test_registry_pack.js   (needs minecraft-data, prismarine-registry, prismarine-recipe, prismarine-block)
-const assert = require('assert')
+const assert = require('node:assert')
 const NM = process.env.NM || ''
 const applyPack = require('../modcompat/registry-pack')
 const data = require(NM + 'minecraft-data')('1.20.1')

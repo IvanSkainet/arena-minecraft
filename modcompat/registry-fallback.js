@@ -15,6 +15,8 @@
 // 1.20.1: the handshake lists blocks, not their state counts. Unknown block
 // states become one generic solid cube 'modded_block'.
 const MODDED_BLOCK_ID = 100000
+const VANILLA = 'minecraft:'
+const NAME_TABLES = ['itemsByName', 'blocksByName', 'entitiesByName', 'foodsByName', 'biomesByName', 'enchantmentsByName', 'effectsByName']
 
 function fallbackProto (make) {
   const made = new Map()
@@ -43,7 +45,7 @@ function installVanillaAlias (table) {
   if (Object.getPrototypeOf(table) !== Object.prototype) return false
   Object.setPrototypeOf(table, new Proxy(Object.create(null), {
     get (target, key, receiver) {
-      if (typeof key === 'string' && key.startsWith('minecraft:')) return receiver[key.slice(10)]
+      if (typeof key === 'string' && key.startsWith(VANILLA)) return receiver[key.slice(VANILLA.length)]
       return Object.prototype[key]
     }
   }))
@@ -51,7 +53,7 @@ function installVanillaAlias (table) {
 }
 
 module.exports = function patchData (data, names = () => null) {
-  if (!data || data.type !== 'pc' || data._arenaModcompat) return false
+  if (data?.type !== 'pc' || data._arenaModcompat) return false
   Object.defineProperty(data, '_arenaModcompat', { value: true })
   const cube = [[0, 0, 0, 1, 1, 1]]
   const block = {
@@ -77,7 +79,7 @@ module.exports = function patchData (data, names = () => null) {
   }
   if (data.blocks) data.blocks[block.id] = block
   if (data.blocksByName) data.blocksByName[block.name] = block
-  if (data.blockCollisionShapes && data.blockCollisionShapes.blocks) data.blockCollisionShapes.blocks[block.name] = 1
+  if (data.blockCollisionShapes?.blocks) data.blockCollisionShapes.blocks[block.name] = 1
   install(data.blocksByStateId, () => block)
   install(data.items, (id) => {
     const name = names('item', id) || ('modded_item_' + id)
@@ -88,7 +90,7 @@ module.exports = function patchData (data, names = () => null) {
     return { id, internalId: id, name, displayName: name, width: 0.6, height: 1.8, type: 'other', category: 'UNKNOWN' }
   })
   install(data.biomes, (id) => ({ id, name: 'modded_biome_' + id, category: 'none', temperature: 0.8, has_precipitation: false, dimension: 'overworld', displayName: 'Modded biome ' + id, color: 0 }))
-  for (const table of ['itemsByName', 'blocksByName', 'entitiesByName', 'foodsByName', 'biomesByName', 'enchantmentsByName', 'effectsByName']) installVanillaAlias(data[table])
+  for (const table of NAME_TABLES) installVanillaAlias(data[table])
   return true
 }
 module.exports.MODDED_BLOCK_ID = MODDED_BLOCK_ID

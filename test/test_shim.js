@@ -1,11 +1,11 @@
 'use strict'
 // tools/responses_shim.js against a fake gateway. No dependencies, Node 18+.
-const assert = require('assert')
-const http = require('http')
-const fs = require('fs')
-const os = require('os')
-const path = require('path')
-const { spawn } = require('child_process')
+const assert = require('node:assert')
+const http = require('node:http')
+const fs = require('node:fs')
+const os = require('node:os')
+const path = require('node:path')
+const { spawn } = require('node:child_process')
 
 const KEY = 'test-key-0123456789'
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'shim-test-'))
@@ -26,7 +26,12 @@ const gateway = http.createServer((req, res) => {
     const step = script.shift() || { status: 500, body: '{"error":"script exhausted"}' }
     if (step.status) { res.writeHead(step.status, { 'content-type': 'application/json' }); return res.end(step.body || '{}') }
     res.writeHead(200, { 'content-type': 'text/event-stream' })
-    res.end(sse(step.events))
+    const text = sse(step.events)
+    if (!step.cutFromEnd) return res.end(text)
+    // two network chunks, the border in the middle of an event
+    const cutAt = text.length - step.cutFromEnd
+    res.write(text.slice(0, cutAt))
+    setTimeout(() => res.end(text.slice(cutAt)), 40)
   })
 })
 
@@ -84,6 +89,20 @@ async function main () {
     r = await call(port, 'POST', '/v1/chat/completions', { model: 'm', messages: [{ role: 'user', content: 'q' }] })
     assert.strictEqual(r.json().choices[0].message.content, 'done')
     assert.strictEqual(seen.length, 4)
+    seen.length = 0
+
+    // a refusal inside the stream counts as "queue full" (eight retries), not as a broken gateway (three)
+    const refusal = { events: [{ type: 'response.failed', response: { error: { code: 'gateway_concurrency_limit' } } }] }
+    script = [refusal, refusal, refusal, refusal, refusal, { events: [completed('sixth')] }]
+    r = await call(port, 'POST', '/v1/chat/completions', { model: 'm', messages: [{ role: 'user', content: 'q' }] })
+    assert.strictEqual(r.status, 200, r.text)
+    assert.strictEqual(r.json().choices[0].message.content, 'sixth')
+    seen.length = 0
+
+    // an event cut in two by the network is put together again
+    script = [{ cutFromEnd: 30, events: [{ type: 'response.output_text.delta', delta: 'a' }, completed('whole')] }]
+    r = await call(port, 'POST', '/v1/chat/completions', { model: 'm', messages: [{ role: 'user', content: 'q' }] })
+    assert.strictEqual(r.json().choices[0].message.content, 'whole')
     seen.length = 0
 
     // a gateway that stays broken: three more attempts, then the error goes to the caller

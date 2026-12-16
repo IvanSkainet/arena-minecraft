@@ -3,8 +3,8 @@
 // To test against the packages of an existing application instead (Mindcraft,
 // minecraft-agent-harness), point NM at its node_modules, with a trailing slash:
 //   NM=/path/to/mindcraft/node_modules/ node test/run.js
-const { spawnSync } = require('child_process')
-const path = require('path')
+const { spawnSync } = require('node:child_process')
+const path = require('node:path')
 const preload = path.join(__dirname, '..', 'modcompat', 'preload.cjs')
 const tests = [
   ['test_item_category.js', {}],

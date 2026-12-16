@@ -4,8 +4,8 @@
 // and one paragraph is appended to each, so the profile follows whatever
 // Mindcraft version is installed.
 //   node make_profile.js <mindcraft dir> <out.json> <bot name> <model> <base url>
-const fs = require('fs')
-const path = require('path')
+const fs = require('node:fs')
+const path = require('node:path')
 const [mindcraft, out, name = 'Sol', model = 'gpt-6.1-sol', url = 'http://127.0.0.1:8790/v1'] = process.argv.slice(2)
 if (!mindcraft || !out) { console.error('usage: node make_profile.js <mindcraft dir> <out.json> [name] [model] [base url]'); process.exit(2) }
 const defaults = JSON.parse(fs.readFileSync(path.join(mindcraft, 'profiles', 'defaults', '_default.json'), 'utf8'))

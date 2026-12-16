@@ -1,6 +1,6 @@
 'use strict'
 // Run: NM=<...>/node_modules/ node test_item_category.js
-const assert = require('assert')
+const assert = require('node:assert')
 const NM = process.env.NM || ''
 const { categoryOf } = require('../skills/item-category')
 const data = require(NM + 'minecraft-data')('1.20.1')

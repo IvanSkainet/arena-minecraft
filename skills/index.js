@@ -7,7 +7,7 @@ const { categoryOf, CATEGORIES } = require('./item-category')
 function loadOverrides () {
   const file = process.env.ARENA_ITEM_CATEGORIES
   if (!file) return null
-  try { return JSON.parse(require('fs').readFileSync(file, 'utf8')) } catch (err) { console.error('[arena skills] cannot read ARENA_ITEM_CATEGORIES:', err.message); return null }
+  try { return JSON.parse(require('node:fs').readFileSync(file, 'utf8')) } catch (err) { console.error('[arena skills] cannot read ARENA_ITEM_CATEGORIES:', err.message); return null }
 }
 
 function attach (bot) {

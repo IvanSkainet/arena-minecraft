@@ -5,7 +5,8 @@
 //   RADIUS                      search radius, default 12
 //   SETUP=1                     first build a test stand next to the bot with server commands
 //                               (needs permission to run commands; changes the world)
-const appRequire = require('module').createRequire(process.cwd() + '/')
+const appRequire = require('node:module').createRequire(process.cwd() + '/')
+const env = process.env
 const mineflayer = appRequire('mineflayer')
 const { pathfinder, Movements } = appRequire('mineflayer-pathfinder')
 const sleep = (ms) => new Promise(resolve => setTimeout(resolve, ms))
@@ -19,31 +20,66 @@ const STAND = [
   [3, 1, 'minecraft:barrel[facing=west]', ['undergarden:raw_cloggrum 7', 'cobblestone 30', 'bow 1', 'torch 16', 'cooked_porkchop 3']]
 ]
 
-const bot = mineflayer.createBot({ host: process.env.HOST || '127.0.0.1', port: Number(process.env.PORT || 25565), username: process.env.NAME || 'ArenaProbe', version: process.env.VERSION || '1.20.1', auth: 'offline', hideErrors: true })
+const bot = mineflayer.createBot({
+  host: env.HOST || '127.0.0.1',
+  port: Number(env.PORT || 25565),
+  username: env.NAME || 'ArenaProbe',
+  version: env.VERSION || '1.20.1',
+  auth: 'offline',
+  hideErrors: true
+})
 bot.loadPlugin(pathfinder)
-bot.on('messagestr', (m, pos) => { if (pos !== 'game_info') console.log('MSG', String(m).slice(0, 200)) })
-bot.on('kicked', r => console.log('KICKED', String(r).slice(0, 300)))
-bot.on('error', e => console.log('ERR', e.message))
-bot.on('end', r => { console.log('END', r); process.exit(0) })
+bot.on('messagestr', (message, position) => {
+  if (position !== 'game_info') console.log('MSG', String(message).slice(0, 200))
+})
+bot.on('kicked', reason => console.log('KICKED', String(reason).slice(0, 300)))
+bot.on('error', err => console.log('ERR', err.message))
+bot.on('end', reason => {
+  console.log('END', reason)
+  process.exit(0)
+})
+
+// Builds the stand east of the bot with server commands.
+async function buildStand () {
+  const run = async (command) => {
+    bot.chat('/execute at @s run ' + command)
+    await sleep(350)
+  }
+  await run('fill ~1 ~ ~-3 ~4 ~2 ~3 minecraft:air')
+  await run('fill ~1 ~-1 ~-3 ~4 ~-1 ~3 minecraft:stone')
+  for (const [dx, dz, block, items] of STAND) {
+    await run(`setblock ~${dx} ~ ~${dz} ${block}`)
+    for (const [index, item] of items.entries()) {
+      const [name, count] = item.split(' ')
+      await run(`item replace block ~${dx} ~ ~${dz} container.${index * 2} with ${name} ${count}`)
+    }
+  }
+  await sleep(1500)
+}
+
+async function main () {
+  await sleep(2500)
+  bot.pathfinder.setMovements(new Movements(bot))
+  console.log('SPAWN at', bot.entity.position.floored().toString(), 'arena skills:', Boolean(bot.arena))
+  if (env.SETUP === '1') await buildStand()
+  const started = Date.now()
+  const result = await bot.arena.sortChests({
+    radius: Number(env.RADIUS || 12),
+    log: (line) => console.log('  |', line)
+  })
+  const seconds = Math.round((Date.now() - started) / 1000)
+  console.log(`RESULT ok=${result.ok} moved=${result.moved} left=${result.left} containers=${result.containers.length} seconds=${seconds}`)
+}
+
 bot.once('spawn', async () => {
   try {
-    await sleep(2500)
-    bot.pathfinder.setMovements(new Movements(bot))
-    console.log('SPAWN at', bot.entity.position.floored().toString(), 'arena skills:', !!bot.arena)
-    if (process.env.SETUP === '1') {
-      const run = async (cmd) => { bot.chat('/execute at @s run ' + cmd); await sleep(350) }
-      await run('fill ~1 ~ ~-3 ~4 ~2 ~3 minecraft:air')
-      await run('fill ~1 ~-1 ~-3 ~4 ~-1 ~3 minecraft:stone')
-      for (const [dx, dz, block, items] of STAND) {
-        await run(`setblock ~${dx} ~ ~${dz} ${block}`)
-        for (let i = 0; i < items.length; i++) { const [name, count] = items[i].split(' '); await run(`item replace block ~${dx} ~ ~${dz} container.${i * 2} with ${name} ${count}`) }
-      }
-      await sleep(1500)
-    }
-    const started = Date.now()
-    const result = await bot.arena.sortChests({ radius: Number(process.env.RADIUS || 12), log: (line) => console.log('  |', line) })
-    console.log('RESULT ok=' + result.ok, 'moved=' + result.moved, 'left=' + result.left, 'containers=' + result.containers.length, 'seconds=' + Math.round((Date.now() - started) / 1000))
-  } catch (err) { console.log('FAILED', err && err.stack) }
+    await main()
+  } catch (err) {
+    console.log('FAILED', err?.stack)
+  }
   bot.quit()
 })
-setTimeout(() => { console.log('TIMEOUT'); process.exit(2) }, Number(process.env.LIMIT || 170) * 1000)
+setTimeout(() => {
+  console.log('TIMEOUT')
+  process.exit(2)
+}, Number(env.LIMIT || 170) * 1000)
