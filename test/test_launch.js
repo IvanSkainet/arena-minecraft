@@ -9,7 +9,10 @@ const { spawnSync } = require('node:child_process')
 const { number } = require('../tools/lib/join')
 
 const script = path.join(__dirname, '..', 'launch', 'make_profile.js')
-const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'arena launch ')) // with a space on purpose
+// With a space on purpose. The native realpath turns a Windows short name
+// (RUNNER~1) into the long one, so paths can be compared.
+const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'arena launch ')))
+const same = (a, b) => fs.realpathSync.native(a).toLowerCase() === fs.realpathSync.native(b).toLowerCase()
 const run = (...args) => spawnSync(process.execPath, [script, ...args], { encoding: 'utf8' })
 
 // Windows PowerShell by its full path, so the test does not depend on PATH.
@@ -50,10 +53,13 @@ function launchers () {
   let r = powershell(dir, 'run_mindcraft.ps1', [...base, '-Pack', 'pack.json', '-Mods', 'mods', '-InitFile', 'init.txt', '-Insecure', '1'])
   assert.strictEqual(r.status, 7, 'the exit code of node is passed on: ' + r.stdout + r.stderr)
   let seen = read()
-  assert.strictEqual(seen.cwd.toLowerCase(), fs.realpathSync(mindcraft).toLowerCase())
+  assert.ok(same(seen.cwd, mindcraft), seen.cwd)
   assert.strictEqual(seen.preloaded, true, 'the preload is loaded although its path has a space')
-  assert.deepStrictEqual([seen.modcompat, seen.pack, seen.mods], ['fml3', path.join(dir, 'pack.json'), path.join(dir, 'mods')])
-  assert.deepStrictEqual(seen.settings.profiles, [path.join(dir, 'bot.json')], 'the profile path is absolute')
+  assert.strictEqual(seen.modcompat, 'fml3')
+  for (const [given, name] of [[seen.pack, 'pack.json'], [seen.mods, 'mods'], [seen.settings.profiles[0], 'bot.json']]) {
+    assert.ok(path.isAbsolute(given) && same(given, path.join(dir, name)), `${name} is passed on as an absolute path: ${given}`)
+  }
+  assert.strictEqual(seen.settings.profiles.length, 1)
   assert.deepStrictEqual([seen.settings.port, seen.settings.allow_insecure_coding, seen.settings.init_message], [4242, true, 'Hello from the init file.'])
   const log = fs.readFileSync(path.join(dir, 'logs', 'run.log'), 'utf8')
   assert.match(log, /fake mindcraft ran/)

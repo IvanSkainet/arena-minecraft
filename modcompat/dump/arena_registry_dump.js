@@ -147,6 +147,7 @@
     try {
       return read()
     } catch (err) {
+      // expected for some modded classes (they want a world or a player): the fallback is the answer
       return fallback
     }
   }
