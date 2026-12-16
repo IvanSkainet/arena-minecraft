@@ -174,6 +174,14 @@ function installModCompat () {
     }
   }
 
+  // The vanilla metadata field names of an entity type id (or of 'player');
+  // null for modded entities and until the data is loaded.
+  function vanillaFields (version, kind) {
+    const data = [...dataModules][0]?.(version)
+    const entity = kind === 'player' ? data?.entitiesByName?.player : data?.entities?.[kind]
+    return entity?.metadataKeys || null
+  }
+
   function wrapCreateClient (exp) {
     const create = exp.createClient
     exp.createClient = function (options, ...rest) {
@@ -190,6 +198,11 @@ function installModCompat () {
         log('held items are not tracked:', err?.message)
       }
       installOnClient(client)
+      try {
+        require('./entity-metadata')(client, (kind) => vanillaFields(client.version, kind))
+      } catch (err) {
+        log('entity metadata is not corrected:', err?.message)
+      }
       return client
     }
   }

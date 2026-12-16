@@ -10,6 +10,7 @@ param(
   [string]$Pack = "",                                # registry pack (arena_registry.json) for this modpack
   [string]$Mods = "",                                # the instance's mods folder (optional)
   [string]$InitFile = "",                            # text file with the first system message to the bot
+  [string]$SettingsFile = "",                        # JSON object with more Mindcraft settings (max_messages, num_examples, ...)
   [string]$Insecure = "0",                           # 1: let the model run its own code (!newAction); needed for bot.arena skills
   [string]$ApiKey = "unused",                        # what Mindcraft sends as the OpenAI key (a local shim ignores it)
   [string]$Node = "",                                # folder with node.exe to put first on PATH (optional)
@@ -34,6 +35,7 @@ $BotProfile = Resolve-Input $BotProfile "Profile"
 if ($Pack) { $Pack = Resolve-Input $Pack "Registry pack" }
 if ($Mods) { $Mods = Resolve-Input $Mods "Mods folder" }
 if ($InitFile) { $InitFile = Resolve-Input $InitFile "Init file" }
+if ($SettingsFile) { $SettingsFile = Resolve-Input $SettingsFile "Settings file" }
 if ($Node) { $Node = Resolve-Input $Node "Node folder" }
 $preload = Resolve-Input "$PSScriptRoot\..\modcompat\preload.cjs" "Preload"
 $Log = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Log)
@@ -55,21 +57,25 @@ $env:NODE_OPTIONS = '--require="' + $preload.Replace('\', '/') + '"'
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 $init = "You have joined a Minecraft world as a teammate of the human players. Say a short hello."
 if ($InitFile) { $init = (Get-Content -LiteralPath $InitFile -Raw -Encoding UTF8).Trim() }
-$settings = @{
-    profiles = @($BotProfile)
-    port = [int]$Port
-    minecraft_version = $Version
-    init_message = $init
-    load_memory = $true
-    allow_vision = $false
-    render_bot_view = $false
-    allow_insecure_coding = ($Insecure -eq "1")
+# Defaults, then the settings file, then what the parameters say: a parameter
+# always wins, so the file cannot quietly switch on -Insecure.
+$settings = @{ load_memory = $true; allow_vision = $false; render_bot_view = $false }
+if ($SettingsFile) {
+    $extra = Get-Content -LiteralPath $SettingsFile -Raw -Encoding UTF8 | ConvertFrom-Json
+    foreach ($entry in $extra.PSObject.Properties) { $settings[$entry.Name] = $entry.Value }
 }
+$settings.profiles = @($BotProfile)
+$settings.port = [int]$Port
+$settings.minecraft_version = $Version
+$settings.init_message = $init
+$settings.allow_insecure_coding = ($Insecure -eq "1")
 $env:SETTINGS_JSON = ($settings | ConvertTo-Json -Compress)
 Set-Location -LiteralPath $Mindcraft
 "start $(Get-Date -Format HH:mm:ss) port=$Port version=$Version" | Out-File -Encoding utf8 -LiteralPath $Log
-# node writes its diagnostics to stderr; they belong in the log, not in an exception
+# node writes its diagnostics to stderr; they belong in the log, not in an
+# exception, and as plain lines: PowerShell would otherwise print each first
+# stderr line as an error record ("NativeCommandError", script position).
 $ErrorActionPreference = "Continue"
-& node main.js 2>&1 | Out-File -Append -Encoding utf8 -LiteralPath $Log
+& node main.js 2>&1 | ForEach-Object { "$_" } | Out-File -Append -Encoding utf8 -LiteralPath $Log
 "exit $LASTEXITCODE" | Out-File -Append -Encoding utf8 -LiteralPath $Log
 exit $LASTEXITCODE

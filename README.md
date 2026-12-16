@@ -25,7 +25,9 @@ What is here:
 5. Open the world to LAN and start the bot:
    `launch\run_mindcraft.ps1 -Mindcraft <dir> -Profile sol.json -Port <LAN port> -Pack packs\<modpack>.json -Mods <instance>\mods -Insecure 1`
 
-For a vanilla world pass `-Modded 0`; the skills still work. Relative paths are
+For a vanilla world pass `-Modded 0`; the skills still work. More Mindcraft
+settings (`max_messages`, `num_examples`, `language`, ...) go into a JSON file
+given as `-SettingsFile`. Relative paths are
 resolved from the directory you call the launcher from, and a path that does
 not exist stops the launch.
 
@@ -116,6 +118,11 @@ Connector, Immersive Portals 3.3.7), LAN world, 2026-12-16:
   shovel and sword without help.
 - `sortChests` on three chests and two barrels with 31 stacks of vanilla and
   modded items: 334 items moved, nothing misplaced, 19 seconds.
+- The bot started with `launch/run_shim.ps1` and `launch/run_mindcraft.ps1` exactly
+  as they are here.
+- Picking up dropped items and the "asleep" state, wrong before `entity-metadata.js`:
+  `getDroppedItem()` threw on every item collected and `bot.isSleeping` was true from
+  login on; with it both are right.
 - Earlier the same day, driven by hand: collecting modded logs, crafting from
   modded planks, placing blocks, mining with the right tool.
 
@@ -124,21 +131,27 @@ Connector, Immersive Portals 3.3.7), LAN world, 2026-12-16:
 - Forge 1.20.2+, NeoForge, Fabric, other modpacks, modpacks without KubeJS.
 - minecraft-agent-harness through the preload; furnaces; combat.
 - Modded storage with its own window type (only chests and barrels, vanilla or tagged `forge:chests` / `forge:barrels`).
-- The command tree (`declare_commands`) is dropped; picking up dropped items is unreliable.
+- The command tree (`declare_commands`) is dropped.
+- Entity metadata. Mods add fields to the entity classes, which moves the vanilla
+  fields behind them (in the modpack above: by five or six places). The layer puts
+  back the two that the libraries act on, the stack of a dropped item and the
+  sleeping position; anything else read by a fixed index is wrong on such a server.
+  Mindcraft, for one, reads `metadata[16]` as "is a baby" and `metadata[18]` as
+  the villager's profession.
 - `sortChests` called by a language model from Mindcraft (the skill itself was run directly).
 - A server that numbers vanilla blocks, items or entities differently from vanilla:
   the registry pack renumbers them and that is covered by tests, but the
   modpack above keeps vanilla ids, so it was never seen live.
 - Tool tiers that a mod defines itself (its own `needs_*_tool` tag): such blocks
   are treated as needing no particular tier.
-- `launch/run_mindcraft.ps1` and `launch/make_profile.js` as they are here: the
-  live runs used earlier copies of them.
+- `launch/make_profile.js` as it is here: the live profile was written by an
+  earlier copy of it.
 
 ## Tests
 
 ```
 npm ci
-npm test        # eight test files, no Minecraft server needed
+npm test        # nine test files, no Minecraft server needed
 npm run lint    # ESLint with the neostandard rules (JavaScript Standard Style)
 ```
 

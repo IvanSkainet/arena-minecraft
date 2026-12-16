@@ -22,5 +22,5 @@ $env:SHIM_PORT = $Port
 if ($Reasoning) { $env:SHIM_REASONING = $Reasoning } else { Remove-Item Env:SHIM_REASONING -ErrorAction SilentlyContinue }
 $env:SHIM_LOG = "$LogDir\shim.log"
 $ErrorActionPreference = "Continue"
-& $Node "$PSScriptRoot\..\tools\responses_shim.js" 2>&1 | Out-File -Append -Encoding utf8 "$LogDir\shim_out.log"
+& $Node "$PSScriptRoot\..\tools\responses_shim.js" 2>&1 | ForEach-Object { "$_" } | Out-File -Append -Encoding utf8 "$LogDir\shim_out.log"
 exit $LASTEXITCODE

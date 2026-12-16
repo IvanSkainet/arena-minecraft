@@ -24,6 +24,7 @@ skills are still attached unless `ARENA_SKILLS=0`.
 | File | Purpose |
 | --- | --- |
 | `preload.cjs` | Hooks `require('minecraft-protocol').createClient` and `require('minecraft-data')`; installs everything below. |
+| `entity-metadata.js` | Puts two entity fields that mods push to later indexes back where libraries look: the stack of a dropped item or an item frame, and the sleeping position of a living entity. |
 | `firewall.js` | Guards `client.emit` so an exception in one packet listener is logged and cannot kill the process. |
 | `vendor/forgeHandshake3.js` | Forge FML3 login handshake (1.18 – 1.20.1), including Forge + Sinytra Connector hybrids. Third-party, see `vendor/NOTICE.md`. |
 | `vendor/tolerantPlayParser.js` | Drops a play packet the vanilla protocol cannot read instead of losing the connection; fails loudly for session-critical packets. Third-party. |

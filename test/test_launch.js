@@ -40,11 +40,13 @@ function launchers () {
       settings: JSON.parse(env.SETTINGS_JSON)
     }))
     console.log('fake mindcraft ran')
+    console.error('a warning on stderr')
     process.exit(7)
   `)
   fs.writeFileSync(path.join(dir, 'bot.json'), '{}')
   fs.writeFileSync(path.join(dir, 'pack.json'), '{"format":0}')
   fs.writeFileSync(path.join(dir, 'init.txt'), ' Hello from the init file. \n')
+  fs.writeFileSync(path.join(dir, 'more.json'), JSON.stringify({ max_messages: 50, num_examples: 0, load_memory: false, allow_insecure_coding: true, port: 1 }))
   fs.mkdirSync(path.join(dir, 'mods'))
   const read = () => JSON.parse(fs.readFileSync(report, 'utf8'))
   const base = ['-Mindcraft', 'mindcraft', '-Profile', 'bot.json', '-Port', '4242', '-Log', String.raw`logs\run.log`]
@@ -63,19 +65,24 @@ function launchers () {
   assert.deepStrictEqual([seen.settings.port, seen.settings.allow_insecure_coding, seen.settings.init_message], [4242, true, 'Hello from the init file.'])
   const log = fs.readFileSync(path.join(dir, 'logs', 'run.log'), 'utf8')
   assert.match(log, /fake mindcraft ran/)
+  assert.match(log, /a warning on stderr/)
+  assert.doesNotMatch(log, /NativeCommandError|CategoryInfo/, 'stderr lines are logged as they are')
   assert.match(log, /exit 7/)
 
   // a vanilla launch does not inherit what an earlier modded one left in the session
   fs.rmSync(report)
-  r = powershell(dir, 'run_mindcraft.ps1', [...base, '-Modded', '0'], { ARENA_MODCOMPAT: 'fml3', ARENA_REGISTRY_FILE: String.raw`C:\stale.json`, ARENA_MODS_DIR: String.raw`C:\stale` })
+  r = powershell(dir, 'run_mindcraft.ps1', [...base, '-Modded', '0', '-SettingsFile', 'more.json'], { ARENA_MODCOMPAT: 'fml3', ARENA_REGISTRY_FILE: String.raw`C:\stale.json`, ARENA_MODS_DIR: String.raw`C:\stale` })
   assert.strictEqual(r.status, 7, r.stdout + r.stderr)
   seen = read()
   assert.deepStrictEqual([seen.preloaded, seen.modcompat, seen.pack, seen.mods], [true, null, null, null])
-  assert.strictEqual(seen.settings.allow_insecure_coding, false)
+  // the settings file adds and replaces defaults, but never what a parameter decides
+  const { max_messages: maxMessages, num_examples: examples, load_memory: memory, allow_vision: vision } = seen.settings
+  assert.deepStrictEqual([maxMessages, examples, memory, vision], [50, 0, false, false])
+  assert.deepStrictEqual([seen.settings.allow_insecure_coding, seen.settings.port], [false, 4242], 'the parameters win over the file')
 
   // a wrong path stops the launch before anything runs
   fs.rmSync(report)
-  for (const [option, what] of [['-Pack', 'Registry pack'], ['-Mods', 'Mods folder'], ['-InitFile', 'Init file'], ['-Profile', 'Profile']]) {
+  for (const [option, what] of [['-Pack', 'Registry pack'], ['-Mods', 'Mods folder'], ['-InitFile', 'Init file'], ['-SettingsFile', 'Settings file'], ['-Profile', 'Profile']]) {
     const args = base.includes(option) ? base.map((arg, i) => base[i - 1] === option ? 'no such thing' : arg) : [...base, option, 'no such thing']
     r = powershell(dir, 'run_mindcraft.ps1', args)
     assert.notStrictEqual(r.status, 0, option)

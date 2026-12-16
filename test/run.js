@@ -16,6 +16,7 @@ const tests = [
   { file: 'test_sort_chests.js' },
   { file: 'test_shim.js' },
   { file: 'test_immptl.js' },
+  { file: 'test_entity_metadata.js' },
   { file: 'test_launch.js' },
   { file: 'test_preload.js', env: withPreload }
 ]
