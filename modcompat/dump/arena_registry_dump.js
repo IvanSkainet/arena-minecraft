@@ -85,6 +85,7 @@
     } catch (err) {
       // some modded shapes need a real world around them: fall back to "solid or not"
       shapes.errors++
+      if (shapes.firstError === '') shapes.firstError = String(err)
       return state.blocksMotion() ? '[[0,0,0,1,1,1]]' : '[]'
     }
   }
@@ -321,7 +322,7 @@
     let c = arDumpClasses()
     let blockTags = arDumpTable()
     let itemTags = arDumpTable()
-    let shapes = { table: arDumpTable(), boxes: [], errors: 0 }
+    let shapes = { table: arDumpTable(), boxes: [], errors: 0, firstError: '' }
     let blocks = []
     arDumpWalk(c.Reg.BLOCK, function (block) {
       blocks.push(arDumpBlock(c, block, blockTags, shapes))
@@ -355,7 +356,7 @@
       recipes: recipes.recipes
     })
     console.log('[arena-dump] wrote kubejs/arena_registry.json: ' + blocks.length + ' blocks, ' + shapes.boxes.length + ' shapes (' + shapes.errors +
-      ' shape errors), ' + items.length + ' items, ' + entities.length + ' entity types, ' + recipes.recipes.length + ' recipes (' + recipes.errors +
+      ' shape errors' + (shapes.firstError === '' ? '' : ', the first: ' + shapes.firstError) + '), ' + items.length + ' items, ' + entities.length + ' entity types, ' + recipes.recipes.length + ' recipes (' + recipes.errors +
       ' errors; ' + JSON.stringify(recipes.types) + '), ' + (Date.now() - started) + ' ms')
   }
 
