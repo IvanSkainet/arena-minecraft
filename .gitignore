@@ -1,0 +1,4 @@
+node_modules/
+packs/*.json
+*.log
+.DS_Store
