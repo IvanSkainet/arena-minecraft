@@ -60,12 +60,16 @@ character.
   container each and the rest move in together: with `ingredients` when it is
   among them (it then always keeps a container), otherwise with the smallest
   category that kept one.
-  Returns `{ ok, moved, left, stranded, truncated, containers, summary }`:
+  Returns `{ ok, moved, left, stranded, unopened, truncated, containers, summary }`:
   `left` is the number of stacks still out of place (a full container),
   `stranded` the number of items the bot took and could not put anywhere
-  (they stay in its inventory), `truncated` is true when there were more than
-  128 containers and only the nearest 128 were sorted. `ok` is true only when
-  all three are clear and the work was not interrupted.
+  (they stay in its inventory), `unopened` the number of containers that could
+  not be opened, `truncated` is true when there were more than 128 containers
+  and only the nearest 128 were sorted. `ok` is true only when all four are
+  clear and the work was not interrupted.
+  Items are moved by type and count. A stack is therefore left where it is
+  while the bot carries an item of the same type with other data (another
+  enchantment or name): a deposit could not tell the two apart.
 - `bot.arena.categoryOf('modid:item')` returns the category of an item
   (`'stone'` and `'minecraft:stone'` both work).
 
@@ -85,8 +89,10 @@ answered from one **streaming** Responses call upstream. It exists because
 some gateways disable `/v1/chat/completions` and fail non-streaming
 `/v1/responses`, while most tools (Mindcraft with a custom URL) only speak
 chat completions. It applies `stop` sequences itself, passes `temperature`
-and `top_p` on (and repeats the call without one that the model refuses), and
-reads the API key from a file without logging it.
+and `top_p` on (and repeats the call without one that the model refuses),
+translates `response_format` and `reasoning_effort`, reports a refusal in
+`message.refusal`, and reads the API key from a file without logging it.
+A request body over 32 MB (`SHIM_MAX_BODY`) is refused with 413.
 
 It does not translate tool (function) calling: a chat request with `tools` is
 refused with 400 instead of being answered as if it had none. It does not
@@ -144,6 +150,9 @@ Connector, Immersive Portals 3.3.7), LAN world, 2026-12-16:
   modpack above keeps vanilla ids, so it was never seen live.
 - Tool tiers that a mod defines itself (its own `needs_*_tool` tag): such blocks
   are treated as needing no particular tier.
+- Two bots on different modded servers in one process: the registry pack and
+  the names from the handshake are applied to the libraries' shared data, so a
+  process serves one modded server (Mindcraft starts a process per agent).
 - `launch/make_profile.js` as it is here: the live profile was written by an
   earlier copy of it.
 
@@ -151,7 +160,7 @@ Connector, Immersive Portals 3.3.7), LAN world, 2026-12-16:
 
 ```
 npm ci
-npm test        # nine test files, no Minecraft server needed
+npm test        # ten test files, no Minecraft server needed
 npm run lint    # ESLint with the neostandard rules (JavaScript Standard Style)
 ```
 

@@ -70,7 +70,8 @@ const FALLBACK = 'ingredients'
 // written with or without the 'minecraft:' prefix.
 function forcedCategory (name, overrides) {
   if (!overrides) return null
-  const forced = overrides[name] || overrides[VANILLA + name]
+  const short = name.startsWith(VANILLA) ? name.slice(VANILLA.length) : name
+  const forced = overrides[name] || overrides[short] || overrides[VANILLA + short]
   return CATEGORIES.includes(forced) ? forced : null
 }
 

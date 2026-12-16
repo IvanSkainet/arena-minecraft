@@ -66,6 +66,8 @@ assert.strictEqual(categoryOf({ name: 'mod:mystery' }, data), 'ingredients')
 assert.strictEqual(categoryOf(data.itemsByName.stick, data, { stick: 'materials' }), 'materials')
 assert.strictEqual(categoryOf(data.itemsByName.stick, data, { 'minecraft:stick': 'blocks' }), 'blocks')
 assert.strictEqual(categoryOf(data.itemsByName.stick, data, { stick: 'nonsense' }), 'ingredients')
+assert.strictEqual(categoryOf({ name: 'minecraft:stick' }, data, { stick: 'gear' }), 'gear', 'the name itself may carry the prefix')
+assert.strictEqual(categoryOf({ name: 'minecraft:stick' }, data, { 'minecraft:stick': 'gear' }), 'gear')
 assert.strictEqual(categoryOf(undefined, data), 'ingredients')
 // an item the registry does not know: overrides and name rules still apply
 assert.strictEqual(categoryOf({ name: 'mod:unknown_thing' }, data, { 'mod:unknown_thing': 'food' }), 'food')

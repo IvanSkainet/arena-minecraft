@@ -12,12 +12,15 @@
 //   result.moved       items carried to their home container
 //   result.left        stacks still in a wrong container
 //   result.stranded    items left in the bot's inventory: no container took them
+//   result.unopened    containers that could not be opened: what is in them is unknown
 //   result.truncated   there were more containers than the sorter handles at once
 //
 // Steps: look into every container; give each category a home (the container
 // that already holds most of it); then carry misplaced stacks to their home.
 // Only what was taken out of containers is put back: the bot's own inventory
-// is never deposited.
+// is never deposited. Items are moved by type and count, so a stack is left
+// where it is when the bot carries an item of the same type with other data
+// (another enchantment, another name): the two could not be told apart.
 const { categoryOf, CATEGORIES } = require('./item-category')
 
 const CONTAINER_NAMES = /(^|:)(chest|trapped_chest|barrel)$/
@@ -71,13 +74,16 @@ const posKey = (p) => `${p.x},${p.y},${p.z}`
 const errorText = (err) => String(err?.message || err)
 const readItems = (window) => window.containerItems().map(item => ({ type: item.type, name: item.name, count: item.count }))
 
-function countOf (window, type) {
+function countIn (items, type) {
   let count = 0
-  for (const item of window.containerItems()) {
+  for (const item of items) {
     if (item.type === type) count += item.count
   }
   return count
 }
+const countOf = (window, type) => countIn(window.containerItems(), type) // in the container
+const heldCount = (window, type) => countIn(window.items(), type) // with the bot
+const dataOf = (item) => JSON.stringify(item.nbt ?? null)
 
 // More categories than containers: the smallest categories give up their own
 // container and all move in with one host: 'ingredients' if that category is
@@ -102,7 +108,9 @@ function planCategories (totals, capacity) {
 class Sorter {
   lines = []
   merged = {} // category without a container -> the category it shares with
-  full = new Set() // containers that refused a deposit
+  refused = new Map() // container -> item types it had no room for (forgotten when something is taken out of it)
+  lookalikes = new Set() // item types left alone because the bot carries a different one of the same type
+  unopened = 0 // containers that could not be opened
   moved = 0 // items that reached their home
   stranded = 0 // items taken out that could be put nowhere: they stay with the bot
   truncated = false // more containers around than MAX_CONTAINERS
@@ -248,18 +256,45 @@ class Sorter {
     for (const item of window.containerItems()) {
       const target = this.home(item.type)
       if (target === box.category || this.bot.inventory.emptySlotCount() <= 1) continue
-      if (!this.homesOf(usable, target).some(t => !this.full.has(t))) continue
+      if (!this.homesOf(usable, target).some(t => !this.refuses(t, item.type))) continue
+      if (this.hasLookalike(window, item)) continue
+      // counted, not assumed: a withdrawal that throws may still have moved a part
+      const before = heldCount(window, item.type)
+      let failure = null
       try {
         await window.withdraw(item.type, null, item.count)
       } catch (err) {
-        this.say(`Could not take ${item.name} x${item.count}: ${errorText(err)}`)
+        failure = err
+      }
+      const taken = Math.max(0, heldCount(window, item.type) - before)
+      if (taken > 0) {
+        if (!carried.has(target)) carried.set(target, [])
+        carried.get(target).push([item.type, taken])
+        this.refused.delete(box) // there is room in it again
+      }
+      if (failure) {
+        this.say(`Could not take ${item.name} x${item.count - taken}: ${errorText(failure)}`)
         break
       }
-      if (!carried.has(target)) carried.set(target, [])
-      carried.get(target).push([item.type, item.count])
     }
     await this.close(box, window)
     return carried
+  }
+
+  refuses (box, type) {
+    return Boolean(this.refused.get(box)?.has(type))
+  }
+
+  // The bot's own item of the same type but with other data: a deposit by type
+  // could put that one into the container instead of the one taken out.
+  hasLookalike (window, item) {
+    const data = dataOf(item)
+    if (!window.items().some(own => own.type === item.type && dataOf(own) !== data)) return false
+    if (!this.lookalikes.has(item.type)) {
+      this.lookalikes.add(item.type)
+      this.say(`Left ${item.name} where it is: the bot carries another ${item.name} with different data, and the two could be mixed up.`)
+    }
+    return true
   }
 
   // Deposit stacks into one container; a stack is [item type, count left to place].
@@ -268,19 +303,20 @@ class Sorter {
     const window = await this.open(target)
     let placed = 0
     for (const stack of stacks) {
-      if (stack[1] <= 0) continue
+      if (stack[1] <= 0 || this.refuses(target, stack[0])) continue
       const before = countOf(window, stack[0])
       try {
         await window.deposit(stack[0], null, stack[1])
       } catch (err) {
-        // mineflayer throws when the container has no room for all of it
-        this.full.add(target)
-        this.say(`${target.name} at ${posKey(target.pos)} takes no more: ${errorText(err)}`)
+        // mineflayer throws when the container has no room for all of it. Another
+        // item may still fit (into a stack that is not full), so the rest is tried.
+        if (!this.refused.has(target)) this.refused.set(target, new Set())
+        this.refused.get(target).add(stack[0])
+        this.say(`${target.name} at ${posKey(target.pos)} takes no more ${this.registry.items[stack[0]].name}: ${errorText(err)}`)
       }
       const put = Math.max(0, countOf(window, stack[0]) - before)
       stack[1] -= put
       placed += put
-      if (this.full.has(target)) break
     }
     await this.close(target, window)
     return placed
@@ -290,7 +326,7 @@ class Sorter {
     let placed = 0
     for (const [category, stacks] of carried) {
       for (const target of this.homesOf(usable, category)) {
-        if (this.full.has(target) || !stacks.some(stack => stack[1] > 0)) continue
+        if (!stacks.some(stack => stack[1] > 0 && !this.refuses(target, stack[0]))) continue
         try {
           placed += await this.putInto(target, stacks)
         } catch (err) {
@@ -313,13 +349,19 @@ class Sorter {
       this.say(`Could not return items to ${posKey(box.pos)}: ${errorText(err)}`)
     }
     for (const stack of back) {
+      const before = window ? countOf(window, stack[0]) : 0
+      let failure = window ? null : new Error('the container cannot be opened')
       try {
         if (window) await window.deposit(stack[0], null, stack[1])
-        else throw new Error('the container cannot be opened')
       } catch (err) {
-        this.stranded += stack[1]
-        this.say(`${this.registry.items[stack[0]].name} x${stack[1]} stays with the bot: ${errorText(err)}`)
+        failure = err
       }
+      if (!failure) continue
+      // a deposit that throws may still have put a part back
+      const kept = stack[1] - (window ? Math.max(0, countOf(window, stack[0]) - before) : 0)
+      if (kept <= 0) continue
+      this.stranded += kept
+      this.say(`${this.registry.items[stack[0]].name} x${kept} stays with the bot: ${errorText(failure)}`)
     }
     if (window) await this.close(box, window)
   }
@@ -366,6 +408,7 @@ class Sorter {
       moved: this.moved,
       left,
       stranded: this.stranded,
+      unopened: this.unopened,
       truncated: this.truncated,
       summary: this.lines.join('\n')
     }
@@ -384,10 +427,11 @@ class Sorter {
     const usable = await this.inspect(boxes)
     // interrupted while looking: the containers not reached yet are unknown, not empty
     if (this.stopped()) return this.nothingToDo(boxes, 'Stopped before all containers were looked into.')
+    this.unopened = boxes.length - usable.length
     if (usable.length < 2) return this.nothingToDo(boxes, 'Fewer than two containers could be opened.')
     if (usable.every(box => box.items.length === 0)) {
-      this.say('All containers are empty: nothing to sort.')
-      return this.result(boxes, !this.truncated, 0)
+      this.say(this.unopened ? 'The containers that could be opened are empty: nothing to sort.' : 'All containers are empty: nothing to sort.')
+      return this.result(boxes, !this.truncated && this.unopened === 0, 0)
     }
 
     this.assignHomes(usable)
@@ -397,7 +441,8 @@ class Sorter {
       if (placed === 0) break
     }
     const left = this.report(usable)
-    const complete = left === 0 && this.stranded === 0 && !this.truncated && !this.stopped()
+    // a container that stayed shut may hold anything: the job cannot be called done
+    const complete = left === 0 && this.stranded === 0 && this.unopened === 0 && !this.truncated && !this.stopped()
     return this.result(boxes, complete, left)
   }
 }

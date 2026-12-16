@@ -45,26 +45,6 @@ function installSkills () {
 
 // ------------------------------------------------------------- mod compat
 
-// What the bot holds, read off the wire: lets the registry pack offer recipe
-// variants made of held items first.
-function trackHeldItems (client) {
-  const slots = new Map()
-  const put = (slot, item) => {
-    const holds = item && item.present !== false && item.itemId !== undefined && item.itemCount > 0
-    if (holds) slots.set(slot, item.itemId)
-    else slots.delete(slot)
-  }
-  client.on('window_items', (p) => {
-    if (p?.windowId !== 0 || !Array.isArray(p.items)) return
-    slots.clear()
-    p.items.forEach((item, slot) => put(slot, item))
-  })
-  client.on('set_slot', (p) => {
-    if (p?.windowId === 0 || p?.windowId === -2) put(p.slot, p.item)
-  })
-  require('./registry-pack').setHeldItems(() => new Set(slots.values()))
-}
-
 function readPack () {
   const file = process.env.ARENA_REGISTRY_FILE
   if (!file) return null
@@ -193,7 +173,7 @@ function installModCompat () {
         checkVanillaIds(client)
       })
       try {
-        trackHeldItems(client)
+        require('./registry-pack').setHeldItems(require('./held-items')(client))
       } catch (err) {
         log('held items are not tracked:', err?.message)
       }

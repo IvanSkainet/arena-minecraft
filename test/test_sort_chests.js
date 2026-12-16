@@ -76,6 +76,7 @@ function makeBot (layout, { inventory = [], invSlots = 36, limit = Infinity } = 
       return {
         inventoryStart: box.capacity,
         containerItems: () => box.items.map(slot => ({ ...slot })),
+        items: () => inv.map(slot => ({ ...slot })),
         withdraw: async (type, meta, count) => move(box.items, inv, type, count, invSlots),
         deposit: async (type, meta, count) => move(inv, box.items, type, count, box.capacity),
         close: () => {}
@@ -228,6 +229,100 @@ async function noRoom () {
   assert.match(r.summary, /64 items could not be put anywhere/)
 }
 
+// What an independent review asked about: partial transfers, a home that has
+// room for one item but not for another, the bot's own look-alike items.
+async function partialAndPerItem () {
+  // a home without a free slot still takes what fits into a stack that is not full
+  const iron = Array.from({ length: 26 }, () => ['iron_ingot', 64])
+  let t = makeBot([
+    { items: [...iron, ['gold_ingot', 32]] },
+    { items: [['dirt', 64], ['dirt', 64], ['iron_ingot', 10], ['gold_ingot', 10]] }
+  ])
+  let before = totals(t.boxes, t.inv)
+  let r = await sortChests(t.bot, {})
+  assert.deepStrictEqual([r.moved, r.left, r.stranded, r.ok], [10, 1, 0, false], r.summary)
+  assert.match(r.summary, /takes no more iron_ingot/)
+  assert.deepStrictEqual(totals(t.boxes, t.inv), before)
+  assert.strictEqual(t.inv.length, 0)
+
+  // a refusal is forgotten once something is taken out of that container
+  t = makeBot([
+    { items: [['dirt', 64], ['dirt', 64], ['iron_ingot', 10]] },
+    { items: [['apple', 5], ['carrot', 3]] },
+    { capacity: 2, items: [['gold_ingot', 64], ['bread', 5]] }
+  ])
+  before = totals(t.boxes, t.inv)
+  r = await sortChests(t.bot, {})
+  assert.deepStrictEqual([r.ok, r.left, r.moved], [true, 0, 15], r.summary)
+  assert.deepStrictEqual(names(t.boxes[2]), ['gold_ingot', 'iron_ingot'])
+  assert.deepStrictEqual(totals(t.boxes, t.inv), before)
+
+  // a withdrawal that fails half-way: the part that came out is carried on, not forgotten in the inventory
+  t = makeBot([
+    { items: [['dirt', 64], ['dirt', 64], ['iron_ingot', 40]] },
+    { items: [['gold_ingot', 64], ['gold_ingot', 64]] }
+  ])
+  before = totals(t.boxes, t.inv)
+  let open = t.bot.openContainer
+  let cut = true
+  t.bot.openContainer = async (block) => {
+    const window = await open(block)
+    const withdraw = window.withdraw
+    window.withdraw = async (type, meta, count) => {
+      if (!cut) return withdraw(type, meta, count)
+      cut = false
+      await withdraw(type, meta, 15)
+      throw new Error('the window was closed')
+    }
+    return window
+  }
+  r = await sortChests(t.bot, {})
+  assert.match(r.summary, /Could not take iron_ingot x25: the window was closed/)
+  assert.deepStrictEqual([r.ok, r.left, r.moved, r.stranded], [true, 0, 40, 0], r.summary)
+  assert.strictEqual(t.inv.length, 0, 'nothing is left with the bot')
+  assert.deepStrictEqual(totals(t.boxes, t.inv), before)
+
+  // going back: the source filled up meanwhile and takes only a part; only the rest counts as stranded
+  t = makeBot([
+    { capacity: 3, items: [['dirt', 64], ['dirt', 32], ['iron_ingot', 64]] },
+    { capacity: 1, items: [['gold_ingot', 64]] }
+  ])
+  open = t.bot.openContainer
+  t.bot.openContainer = async (block) => {
+    // while the bot stands at the full materials chest, somebody puts 48 iron into the slot it emptied
+    if (block.position.equals(t.boxes[1].pos) && t.inv.length && !t.boxes[0].items.some(slot => slot.name === 'iron_ingot')) {
+      t.boxes[0].items.push(stack('iron_ingot', 48))
+    }
+    return open(block)
+  }
+  r = await sortChests(t.bot, {})
+  assert.deepStrictEqual([r.ok, r.stranded], [false, 48], r.summary)
+  assert.match(r.summary, /iron_ingot x48 stays with the bot/)
+  assert.deepStrictEqual(totals([], t.inv), { iron_ingot: 48 })
+
+  // the bot's own sword and a differently enchanted one in a chest: the chest's sword is left alone
+  t = makeBot([
+    { items: [['dirt', 64], ['dirt', 64], ['diamond_sword', 1], ['iron_ingot', 3]] },
+    { items: [['iron_pickaxe', 1], ['bow', 1]] },
+    { items: [['gold_ingot', 9]] }
+  ], { inventory: [['diamond_sword', 1]] })
+  t.inv[0].nbt = { name: 'Excalibur' }
+  t.boxes[0].items[2].nbt = { name: 'Durendal' }
+  r = await sortChests(t.bot, {})
+  assert.deepStrictEqual([r.ok, r.left, r.moved], [false, 1, 3], r.summary)
+  assert.match(r.summary, /Left diamond_sword where it is/)
+  assert.deepStrictEqual(t.inv.map(slot => slot.nbt), [{ name: 'Excalibur' }], 'the bot keeps its own sword')
+  assert.deepStrictEqual(t.boxes[0].items.find(slot => slot.name === 'diamond_sword').nbt, { name: 'Durendal' })
+  // an identical one (same data) is no reason to hold back
+  t = makeBot([
+    { items: [['dirt', 64], ['dirt', 64], ['diamond_sword', 1]] },
+    { items: [['iron_pickaxe', 1], ['bow', 1]] }
+  ], { inventory: [['diamond_sword', 1]] })
+  r = await sortChests(t.bot, {})
+  assert.deepStrictEqual([r.ok, r.moved], [true, 1], r.summary)
+  assert.deepStrictEqual(totals([], t.inv), { diamond_sword: 1 })
+}
+
 async function edges () {
   let t = makeBot([{ items: [['stone', 1]] }])
   let r = await sortChests(t.bot, {})
@@ -247,7 +342,11 @@ async function edges () {
   t = makeBot([{ items: [['stone', 1], ['bread', 1]] }, { items: [['apple', 1], ['dirt', 1]] }, { items: [['stick', 1]], locked: true }])
   r = await sortChests(t.bot, {})
   assert.match(r.summary, /Cannot open chest at 4,64,0: locked/)
-  assert.strictEqual(r.left, 0)
+  assert.deepStrictEqual([r.left, r.unopened, r.ok], [0, 1, false], 'what the shut container holds is unknown: not done')
+  t = makeBot([{}, {}, { items: [['stick', 1]], locked: true }])
+  r = await sortChests(t.bot, {})
+  assert.deepStrictEqual([r.ok, r.unopened], [false, 1], r.summary)
+  assert.match(r.summary, /The containers that could be opened are empty/)
 
   // an interrupt stops the work
   t = makeBot([{ items: [['stone', 1], ['bread', 1]] }, { items: [['apple', 1], ['dirt', 1]] }])
@@ -280,6 +379,7 @@ async function main () {
   await fewerContainersThanCategories()
   await doubleChests()
   await noRoom()
+  await partialAndPerItem()
   await edges()
   console.log('RESULT PASS')
 }
