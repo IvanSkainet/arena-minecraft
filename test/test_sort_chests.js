@@ -254,6 +254,17 @@ async function edges () {
   t.bot.interrupt_code = true
   r = await sortChests(t.bot, {})
   assert.deepStrictEqual([r.ok, r.moved], [false, 0])
+  assert.match(r.summary, /Stopped before all containers were looked into/)
+  assert.strictEqual(t.bot.opened.length, 0)
+  // ... also in the middle of it: what was already carried is still put down
+  t = makeBot([{ items: [['stone', 1], ['bread', 1]] }, { items: [['apple', 1], ['dirt', 1]] }, { items: [['stick', 1], ['bow', 1]] }])
+  const before = totals(t.boxes, t.inv)
+  let asked = 0
+  r = await sortChests(t.bot, { shouldStop: () => ++asked > 6 })
+  assert.deepStrictEqual([r.ok, r.moved, r.left], [false, 1, 1], 'stopped half way')
+  assert.match(r.summary, /Stopped\. Moved \d+ items/)
+  assert.deepStrictEqual(totals(t.boxes, t.inv), before)
+  assert.strictEqual(t.inv.length, 0, 'nothing is left in the hands of an interrupted bot')
 
   // more containers than the sorter handles: it says so and does not claim to be complete
   const many = Array.from({ length: 130 }, (unused, i) => ({ at: [i % 13, Math.floor(i / 13) * 2], items: i < 2 ? [['stone', 1], ['bread', 1]] : [] }))

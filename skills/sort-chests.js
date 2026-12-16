@@ -382,6 +382,8 @@ class Sorter {
     if (boxes.length === 1) return this.nothingToDo(boxes, `Only one container within ${this.radius} blocks: nothing to sort between.`)
 
     const usable = await this.inspect(boxes)
+    // interrupted while looking: the containers not reached yet are unknown, not empty
+    if (this.stopped()) return this.nothingToDo(boxes, 'Stopped before all containers were looked into.')
     if (usable.length < 2) return this.nothingToDo(boxes, 'Fewer than two containers could be opened.')
     if (usable.every(box => box.items.length === 0)) {
       this.say('All containers are empty: nothing to sort.')
