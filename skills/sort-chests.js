@@ -85,6 +85,19 @@ const countOf = (window, type) => countIn(window.containerItems(), type) // in t
 const heldCount = (window, type) => countIn(window.items(), type) // with the bot
 const dataOf = (item) => JSON.stringify(item.nbt ?? null)
 
+// Runs one withdraw or deposit and measures what it moved with `count()` taken
+// before and after: a transfer that throws may still have moved a part.
+async function transfer (action, count) {
+  const before = count()
+  let failure = null
+  try {
+    await action()
+  } catch (err) {
+    failure = err
+  }
+  return { moved: Math.max(0, count() - before), failure }
+}
+
 // More categories than containers: the smallest categories give up their own
 // container and all move in with one host: 'ingredients' if that category is
 // present, otherwise the smallest category that keeps a container.
@@ -255,18 +268,8 @@ class Sorter {
     const window = await this.open(box)
     for (const item of window.containerItems()) {
       const target = this.home(item.type)
-      if (target === box.category || this.bot.inventory.emptySlotCount() <= 1) continue
-      if (!this.homesOf(usable, target).some(t => !this.refuses(t, item.type))) continue
-      if (this.hasLookalike(window, item)) continue
-      // counted, not assumed: a withdrawal that throws may still have moved a part
-      const before = heldCount(window, item.type)
-      let failure = null
-      try {
-        await window.withdraw(item.type, null, item.count)
-      } catch (err) {
-        failure = err
-      }
-      const taken = Math.max(0, heldCount(window, item.type) - before)
+      if (target === box.category || !this.mayTake(window, item, this.homesOf(usable, target))) continue
+      const { moved: taken, failure } = await transfer(() => window.withdraw(item.type, null, item.count), () => heldCount(window, item.type))
       if (taken > 0) {
         if (!carried.has(target)) carried.set(target, [])
         carried.get(target).push([item.type, taken])
@@ -279,6 +282,13 @@ class Sorter {
     }
     await this.close(box, window)
     return carried
+  }
+
+  // Room in the inventory, a home that still accepts this item, and no risk of mixing it up.
+  mayTake (window, item, homes) {
+    if (this.bot.inventory.emptySlotCount() <= 1) return false
+    if (!homes.some(home => !this.refuses(home, item.type))) return false
+    return !this.hasLookalike(window, item)
   }
 
   refuses (box, type) {
@@ -304,19 +314,16 @@ class Sorter {
     let placed = 0
     for (const stack of stacks) {
       if (stack[1] <= 0 || this.refuses(target, stack[0])) continue
-      const before = countOf(window, stack[0])
-      try {
-        await window.deposit(stack[0], null, stack[1])
-      } catch (err) {
+      const { moved, failure } = await transfer(() => window.deposit(stack[0], null, stack[1]), () => countOf(window, stack[0]))
+      if (failure) {
         // mineflayer throws when the container has no room for all of it. Another
         // item may still fit (into a stack that is not full), so the rest is tried.
         if (!this.refused.has(target)) this.refused.set(target, new Set())
         this.refused.get(target).add(stack[0])
-        this.say(`${target.name} at ${posKey(target.pos)} takes no more ${this.registry.items[stack[0]].name}: ${errorText(err)}`)
+        this.say(`${target.name} at ${posKey(target.pos)} takes no more ${this.registry.items[stack[0]].name}: ${errorText(failure)}`)
       }
-      const put = Math.max(0, countOf(window, stack[0]) - before)
-      stack[1] -= put
-      placed += put
+      stack[1] -= moved
+      placed += moved
     }
     await this.close(target, window)
     return placed
@@ -349,17 +356,11 @@ class Sorter {
       this.say(`Could not return items to ${posKey(box.pos)}: ${errorText(err)}`)
     }
     for (const stack of back) {
-      const before = window ? countOf(window, stack[0]) : 0
-      let failure = window ? null : new Error('the container cannot be opened')
-      try {
-        if (window) await window.deposit(stack[0], null, stack[1])
-      } catch (err) {
-        failure = err
-      }
-      if (!failure) continue
-      // a deposit that throws may still have put a part back
-      const kept = stack[1] - (window ? Math.max(0, countOf(window, stack[0]) - before) : 0)
-      if (kept <= 0) continue
+      const { moved, failure } = window
+        ? await transfer(() => window.deposit(stack[0], null, stack[1]), () => countOf(window, stack[0]))
+        : { moved: 0, failure: new Error('the container cannot be opened') }
+      const kept = stack[1] - moved
+      if (!failure || kept <= 0) continue
       this.stranded += kept
       this.say(`${this.registry.items[stack[0]].name} x${kept} stays with the bot: ${errorText(failure)}`)
     }

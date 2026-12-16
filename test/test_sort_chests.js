@@ -239,9 +239,22 @@ async function partialAndPerItem () {
     { items: [['dirt', 64], ['dirt', 64], ['iron_ingot', 10], ['gold_ingot', 10]] }
   ])
   let before = totals(t.boxes, t.inv)
+  const ironId = data.itemsByName.iron_ingot.id
+  let ironTrips = 0
+  const openCounted = t.bot.openContainer
+  t.bot.openContainer = async (block) => {
+    const window = await openCounted(block)
+    const withdraw = window.withdraw
+    window.withdraw = (type, meta, count) => {
+      if (type === ironId) ironTrips++
+      return withdraw(type, meta, count)
+    }
+    return window
+  }
   let r = await sortChests(t.bot, {})
   assert.deepStrictEqual([r.moved, r.left, r.stranded, r.ok], [10, 1, 0, false], r.summary)
   assert.match(r.summary, /takes no more iron_ingot/)
+  assert.strictEqual(ironTrips, 1, 'what its home has refused is not taken out a second time')
   assert.deepStrictEqual(totals(t.boxes, t.inv), before)
   assert.strictEqual(t.inv.length, 0)
 
