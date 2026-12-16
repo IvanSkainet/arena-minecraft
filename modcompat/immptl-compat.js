@@ -121,9 +121,10 @@ module.exports = function installImmPtlCompat (client, opts = {}) {
         }
       }
       if (st.active && id.value === P.position && buffer.length > 4 + id.size) {
+        const packet = parse(buffer.subarray(0, -4)) // throws on a damaged packet: the dimension then stays as it was
         st.dimId = buffer.readInt32BE(buffer.length - 4)
         st.stats.posIn++
-        return parse(buffer.subarray(0, -4))
+        return packet
       }
       return parse(buffer)
     }

@@ -25,6 +25,7 @@ skills are still attached unless `ARENA_SKILLS=0`.
 | --- | --- |
 | `preload.cjs` | Hooks `require('minecraft-protocol').createClient` and `require('minecraft-data')`; installs everything below. |
 | `entity-metadata.js` | Puts two entity fields that mods push to later indexes back where libraries look: the stack of a dropped item or an item frame, and the sleeping position of a living entity. |
+| `held-items.js` | Keeps the list of items the bot holds from inventory packets, for the recipe choice of the registry pack. |
 | `firewall.js` | Guards `client.emit` so an exception in one packet listener is logged and cannot kill the process. |
 | `vendor/forgeHandshake3.js` | Forge FML3 login handshake (1.18 – 1.20.1), including Forge + Sinytra Connector hybrids. Third-party, see `vendor/NOTICE.md`. |
 | `vendor/tolerantPlayParser.js` | Drops a play packet the vanilla protocol cannot read instead of losing the connection; fails loudly for session-critical packets. Third-party. |
@@ -91,8 +92,10 @@ vanilla blocks gained properties from mods.
 - minecraft-agent-harness through the layer; furnaces, combat, sessions longer than a quarter of an hour.
 - Forge 1.20.2+ (a different handshake), NeoForge, Fabric, other modpacks.
 - `declare_commands` is still dropped (no command tree for tab completion).
-- An item entity occasionally has no metadata when `collect` fires; the listener error is caught and logged.
-- Block entities, modded GUIs and modded entity metadata are not interpreted.
+- Entity metadata: only the stack of a dropped item or of an item frame and the sleeping position are put back on their vanilla index (see the repository README).
+- Block entities and modded GUIs are not interpreted.
+- One modded server per process: the pack and the handshake names patch data that all bots of a process share.
+- Immersive Portals: until the dimension table has arrived (or when it does not name the current dimension), redirected packets of every dimension are delivered as if they were for the bot's own.
 
 ## Tests
 

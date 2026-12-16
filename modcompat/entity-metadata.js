@@ -48,6 +48,7 @@ module.exports = function entityMetadata (client, layout) {
     return anchors
   }
   function track (id, kind) {
+    tracked.delete(id) // an id can be reused after a change of dimension, with no destroy packet in between
     const anchors = anchorsOf(kind)
     if (!anchors?.length) return
     if (tracked.size >= MAX_TRACKED) tracked.clear() // destroy packets were lost (another dimension): start over

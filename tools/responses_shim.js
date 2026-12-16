@@ -23,6 +23,7 @@
 //   SHIM_PORT       local port, default 8790
 //   SHIM_MODEL      model to use whatever the client asks for (optional)
 //   SHIM_REASONING  reasoning effort to request when the caller names none: low | medium | high (optional)
+//   SHIM_MAX_BODY   largest request body accepted, in bytes; default 33554432 (32 MiB, room for screenshots)
 //   SHIM_LOG        file to append one line per request to (optional)
 //   SHIM_RETRY_SCALE  multiplier for the pauses between retries, default 1 (tests use 0.01)
 // Needs Node 18+ (global fetch). No dependencies.
@@ -38,6 +39,10 @@ function stripTrailingSlashes (text) {
 const UPSTREAM = stripTrailingSlashes(process.env.SHIM_UPSTREAM || '')
 const KEY_FILE = process.env.SHIM_KEY_FILE || ''
 const PORT = Number(process.env.SHIM_PORT ?? 8790)
+// a whole positive number of bytes, or the default: "Infinity" must not switch the limit off
+const MAX_BODY = Number.isSafeInteger(Number(process.env.SHIM_MAX_BODY)) && Number(process.env.SHIM_MAX_BODY) > 0
+  ? Number(process.env.SHIM_MAX_BODY)
+  : 32 * 1024 * 1024
 if (!UPSTREAM || !KEY_FILE) {
   console.error('SHIM_UPSTREAM and SHIM_KEY_FILE are required')
   process.exit(2)
@@ -65,7 +70,7 @@ function httpError (status, message, local = false) {
 }
 
 // ------------------------------------------- chat.completions -> Responses
-const ROLES = { system: 'developer', assistant: 'assistant' }
+const ROLES = new Map([['system', 'developer'], ['developer', 'developer'], ['assistant', 'assistant']])
 
 // The text of one content part: a plain string, or { type: 'text', text }.
 function partText (part) {
@@ -93,7 +98,7 @@ function toParts (content, role) {
 function toInput (messages) {
   const input = []
   for (const message of messages || []) {
-    const role = ROLES[message.role] || 'user'
+    const role = ROLES.get(message.role) || 'user'
     const content = toParts(message.content, role)
     if (content.length) input.push({ role, content })
   }
@@ -109,6 +114,17 @@ function refuseTools (req) {
   if (used) throw httpError(400, 'the shim does not translate tool (function) calling; send the request without tools', true)
 }
 
+// chat.completions response_format -> Responses text.format (the json_schema
+// fields move one level up); undefined when the caller asked for plain text.
+function toTextFormat (format) {
+  if (format === undefined || format === null || format.type === 'text') return undefined
+  if (format.type === 'json_object') return { type: 'json_object' }
+  if (format.type === 'json_schema' && format.json_schema && typeof format.json_schema === 'object') {
+    return { type: 'json_schema', ...format.json_schema }
+  }
+  throw httpError(400, 'the shim cannot translate this response_format: ' + JSON.stringify(format).slice(0, 200), true)
+}
+
 function cutAtStop (text, stop) {
   let end = text.length
   for (const mark of [stop].flat()) {
@@ -119,15 +135,22 @@ function cutAtStop (text, stop) {
   return text.slice(0, end)
 }
 
-function outputText (response) {
+// The text of the message parts of one kind: 'output_text' (the answer) or 'refusal'.
+function outputText (response, kind = 'output_text') {
+  const field = kind === 'refusal' ? 'refusal' : 'text'
   let out = ''
   for (const item of response.output || []) {
     if (item.type !== 'message') continue
     for (const part of item.content || []) {
-      if (part.type === 'output_text') out += part.text
+      if (part.type === kind && typeof part[field] === 'string') out += part[field]
     }
   }
   return out
+}
+
+function finishReason (response) {
+  if (response.status !== 'incomplete') return 'stop'
+  return response.incomplete_details?.reason === 'content_filter' ? 'content_filter' : 'length'
 }
 
 // ----------------------------------------------------------- upstream call
@@ -157,7 +180,9 @@ const FAILURE_EVENTS = new Set(['response.failed', 'error'])
 // "no free slot" reported inside the stream is the same condition as a 429
 const BUSY = /concurrency_limit|queue_full|rate_limit/
 
-// Reads the stream to its end. Returns { final, failure, text }.
+// Reads the stream up to the event that ends the response (a gateway may keep
+// the connection open after it; leaving the loop cancels the rest).
+// Returns { final, failure, text }.
 async function readStream (body) {
   const decoder = new TextDecoder()
   const seen = { final: null, failure: null, text: '' }
@@ -169,6 +194,7 @@ async function readStream (body) {
       if (event.type === 'response.output_text.delta' && typeof event.delta === 'string') seen.text += event.delta
       else if (FINAL_EVENTS.has(event.type)) seen.final = event.response
       else if (FAILURE_EVENTS.has(event.type)) seen.failure = event
+      if (seen.final || seen.failure) return seen
     }
   }
   return seen
@@ -292,7 +318,12 @@ function upstreamBody (model, extra) {
 async function chatCompletions (req, signal) {
   const started = Date.now()
   refuseTools(req)
-  const body = upstreamBody(req.model, { input: toInput(req.messages) })
+  const extra = { input: toInput(req.messages) }
+  // the caller's own setting comes before the SHIM_REASONING default
+  if (typeof req.reasoning_effort === 'string' && req.reasoning_effort) extra.reasoning = { effort: req.reasoning_effort }
+  const format = toTextFormat(req.response_format)
+  if (format) extra.text = { format }
+  const body = upstreamBody(req.model, extra)
   const limit = req.max_completion_tokens || req.max_tokens
   if (limit) body.max_output_tokens = limit
   for (const name of SAMPLING) {
@@ -301,6 +332,7 @@ async function chatCompletions (req, signal) {
   const { response, text, timing } = await callUpstream(body, signal)
   logLine('chat', started, timing, response)
   const usage = response.usage || {}
+  const refusal = outputText(response, 'refusal')
   return {
     id: 'chatcmpl-' + String(response.id || '').replace(/^resp_/, ''),
     object: 'chat.completion',
@@ -308,8 +340,8 @@ async function chatCompletions (req, signal) {
     model: response.model || body.model,
     choices: [{
       index: 0,
-      message: { role: 'assistant', content: cutAtStop(text, req.stop) },
-      finish_reason: response.status === 'incomplete' ? 'length' : 'stop'
+      message: { role: 'assistant', content: cutAtStop(text, req.stop), refusal: refusal || null },
+      finish_reason: finishReason(response)
     }],
     usage: { prompt_tokens: usage.input_tokens || 0, completion_tokens: usage.output_tokens || 0, total_tokens: usage.total_tokens || 0 }
   }
@@ -328,7 +360,19 @@ function readJson (req) {
   if (type !== 'application/json') return Promise.reject(httpError(415, 'the request body must be application/json', true))
   return new Promise((resolve, reject) => {
     const chunks = []
-    req.on('data', chunk => chunks.push(chunk))
+    let size = 0
+    req.on('data', (chunk) => {
+      size += chunk.length
+      if (size <= MAX_BODY) {
+        chunks.push(chunk)
+        return
+      }
+      // nothing more is kept; the answer goes out now and the connection is closed after it
+      chunks.length = 0
+      req.removeAllListeners('data')
+      req.resume()
+      reject(httpError(413, `the request body is larger than ${MAX_BODY} bytes`, true))
+    })
     req.on('error', reject)
     req.on('end', () => {
       try {
@@ -350,7 +394,9 @@ function send (res, status, object) {
 function sendAsStream (res, answer) {
   const chunk = { id: answer.id, object: 'chat.completion.chunk', created: answer.created, model: answer.model }
   const choice = answer.choices[0]
-  const first = { ...chunk, choices: [{ index: 0, delta: { role: 'assistant', content: choice.message.content }, finish_reason: null }] }
+  const delta = { role: 'assistant', content: choice.message.content }
+  if (choice.message.refusal) delta.refusal = choice.message.refusal
+  const first = { ...chunk, choices: [{ index: 0, delta, finish_reason: null }] }
   const last = { ...chunk, choices: [{ index: 0, delta: {}, finish_reason: choice.finish_reason }], usage: answer.usage }
   res.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8', 'cache-control': 'no-cache' })
   res.write('data: ' + JSON.stringify(first) + '\n\n')
@@ -413,6 +459,8 @@ const server = http.createServer(async (req, res) => {
   } catch (err) {
     if (abort.signal.aborted) return
     log('error ' + (err.status || 500) + ' ' + String(err.message).slice(0, 300))
+    // the rest of an oversized body is read and thrown away; the connection is not reused
+    if (err.status === 413 && !res.headersSent) res.setHeader('connection', 'close')
     if (res.headersSent) res.end()
     else send(res, err.status || 502, { error: { message: String(err.message), type: err.local ? 'invalid_request_error' : 'upstream_error' } })
   }

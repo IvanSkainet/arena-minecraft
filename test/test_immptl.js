@@ -12,6 +12,7 @@ const firewall = require('../modcompat/firewall')
 
 const CUSTOM_PAYLOAD = 0x17 // clientbound, 1.20.1
 const KEEP_ALIVE = 0x23
+const POSITION = 0x3c
 const string = (text) => Buffer.concat([Buffer.from([Buffer.byteLength(text)]), Buffer.from(text)])
 function int32 (value) {
   const buffer = Buffer.alloc(4)
@@ -27,8 +28,10 @@ function dimensions () {
   client.version = '1.20.1'
   client.state = 'play'
   const parsed = []
+  let unreadable = false
   client.deserializer = {
     parsePacketBuffer (buffer) {
+      if (unreadable) throw new Error('Read error')
       parsed.push(buffer)
       return { data: { name: 'parsed', params: {} } }
     }
@@ -62,6 +65,17 @@ function dimensions () {
   feed(payload('imm_ptl:dim_sync', wider))
   assert.strictEqual(st.dimId, 9)
   assert.strictEqual(installImmPtl(client), st, 'installed once per client')
+
+  // a position packet carries the dimension id in its last four bytes
+  parsed.length = 0
+  feed(Buffer.concat([Buffer.from([POSITION]), Buffer.alloc(34), int32(5)]))
+  assert.deepStrictEqual([st.dimId, parsed.at(-1).length], [5, 35], 'the id is cut off before the packet is read')
+  // a damaged one must not move the bot to another dimension
+  const posIn = st.stats.posIn
+  unreadable = true
+  assert.throws(() => feed(Buffer.concat([Buffer.from([POSITION]), Buffer.alloc(1), int32(7)])), /Read error/)
+  unreadable = false
+  assert.deepStrictEqual([st.dimId, st.stats.posIn], [5, posIn], 'the dimension is kept when the packet could not be read')
 }
 
 function listenerFirewall () {
@@ -80,10 +94,26 @@ function listenerFirewall () {
     for (let n = 0; n < 250; n++) assert.strictEqual(client.emit('packet', n), true, 'the exception does not reach the caller')
     assert.strictEqual(client.emit('fine'), true)
     assert.strictEqual(calls, 251)
+    assert.strictEqual(client.emit('nobody listens'), false)
+
+    // the listeners after a failing one still get the event, in order, with the client as `this`
+    const order = []
+    client.on('keep_alive', () => { throw new Error('an early listener fails') })
+    client.on('keep_alive', function (id) { order.push(['answer', id, this === client]) })
+    client.once('keep_alive', () => order.push(['once']))
+    client.on('keep_alive', () => client.on('keep_alive', () => order.push(['added during dispatch'])))
+    client.emit('keep_alive', 7)
+    assert.deepStrictEqual(order, [['answer', 7, true], ['once']], 'a listener added during the dispatch waits for the next event')
+    order.length = 0
+    client.removeAllListeners('keep_alive')
+    client.once('keep_alive', () => order.push('once'))
+    client.emit('keep_alive', 8)
+    client.emit('keep_alive', 9)
+    assert.deepStrictEqual(order, ['once'], 'once() still means once')
     // three distinct messages are remembered; the other 247 share one counter
-    assert.deepStrictEqual([...seen.keys()], ['packet|bad packet 0', 'packet|bad packet 1', 'packet|bad packet 2', 'packet|(other errors)'])
+    assert.deepStrictEqual([...seen.keys()], ['packet|bad packet 0', 'packet|bad packet 1', 'packet|bad packet 2', 'packet|(other errors)', 'keep_alive|(other errors)'])
     assert.strictEqual(seen.get('packet|(other errors)'), 247)
-    assert.strictEqual(errors.length, 6, 'each first time, then every hundredth: 3 + 1 + 2')
+    assert.strictEqual(errors.length, 7, 'each first time, then every hundredth: 3 + 1 + 2, and the keep_alive one')
     assert.match(errors[0], /^\[test\] listener for 'packet' threw \(1x\): Error: bad packet 0/)
     assert.match(errors[5], /threw \(200x\)/)
 

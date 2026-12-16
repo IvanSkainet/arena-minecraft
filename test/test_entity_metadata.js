@@ -146,6 +146,12 @@ function housekeeping () {
   assert.ok(w.tracked.has(1) && w.tracked.has(2))
   w.client.emit('entity_destroy', { entityIds: [1, 2] })
   assert.strictEqual(w.tracked.size, 0, 'entities that left are forgotten')
+  // an id that comes back as another kind of entity (no destroy packet after a change of dimension)
+  // does not inherit the rules of the item that had it: an end crystal keeps its beam target at 8
+  w.client.emit('spawn_entity', { entityId: 3, type: ITEM })
+  w.client.emit('spawn_entity', { entityId: 3, type: registry.entitiesByName.end_crystal.id })
+  assert.ok(!w.tracked.has(3))
+  assert.deepStrictEqual(w.send(3, { key: 8, type: 'optional_block_pos', value: { x: 0, y: 0, z: 0 } }).map(e => e.key), [8])
   // damaged packets are ignored
   for (const name of ['login', 'spawn_entity', 'named_entity_spawn', 'entity_destroy', 'entity_metadata']) {
     w.client.emit(name, undefined)

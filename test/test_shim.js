@@ -35,6 +35,12 @@ function play (res, step) {
   }
   res.writeHead(200, { 'content-type': 'text/event-stream' })
   const text = sse(step.events)
+  if (step.hold) {
+    // the response is complete, but the gateway keeps the connection open
+    res.write(text)
+    res.on('close', () => { step.closed = true })
+    return
+  }
   if (!step.cutFromEnd) {
     res.end(text)
     return
@@ -102,7 +108,9 @@ async function translation (port) {
     { role: 'system', content: 'be brief' },
     { role: 'user', content: [{ type: 'text', text: 'hi' }, { type: 'image_url', image_url: { url: 'data:image/png;base64,AA' } }] },
     { role: 'assistant', content: 'yes' },
-    { role: 'user', content: '' }
+    { role: 'user', content: '' },
+    { role: 'developer', content: 'answer in JSON' },
+    { role: 'toString', content: 'an unknown role is a user' }
   ]
   script = [{ events: [{ type: 'response.created' }, { type: 'response.output_text.delta', delta: 'x' }, completed('  Hello there.\nUser: next ')] }]
   const r = await chat(port, { model: 'm', stop: ['\nUser:'], max_tokens: 50, temperature: 0.3, top_p: 0.9, messages })
@@ -122,14 +130,59 @@ async function translation (port) {
   assert.deepStrictEqual(up.body.input, [
     { role: 'developer', content: [{ type: 'input_text', text: 'be brief' }] },
     { role: 'user', content: [{ type: 'input_text', text: 'hi' }, { type: 'input_image', image_url: 'data:image/png;base64,AA' }] },
-    { role: 'assistant', content: [{ type: 'output_text', text: 'yes' }] }
+    { role: 'assistant', content: [{ type: 'output_text', text: 'yes' }] },
+    { role: 'developer', content: [{ type: 'input_text', text: 'answer in JSON' }] },
+    { role: 'user', content: [{ type: 'input_text', text: 'an unknown role is a user' }] }
   ])
+  assert.strictEqual(up.body.text, undefined)
+  assert.strictEqual(j.choices[0].message.refusal, null)
 
   // an incomplete answer is reported as cut by length; text may come from deltas only
   const partial = { type: 'response.incomplete', response: { id: 'resp_2', status: 'incomplete', output: [] } }
   script = [{ events: [{ type: 'response.output_text.delta', delta: 'par' }, { type: 'response.output_text.delta', delta: 'tial' }, partial] }]
   const cut = (await chat(port, question())).json()
   assert.deepStrictEqual([cut.choices[0].message.content, cut.choices[0].finish_reason], ['partial', 'length'])
+  seen.length = 0
+
+  // ... or as stopped by the content filter, when the gateway says so
+  const filtered = { type: 'response.incomplete', response: { id: 'resp_3', status: 'incomplete', incomplete_details: { reason: 'content_filter' }, output: [] } }
+  script = [{ events: [filtered] }]
+  assert.strictEqual((await chat(port, question())).json().choices[0].finish_reason, 'content_filter')
+  seen.length = 0
+
+  // a refusal is not an empty answer
+  const refused = completed('')
+  refused.response.output = [{ type: 'message', content: [{ type: 'refusal', refusal: 'I cannot help with that.' }] }]
+  script = [{ events: [refused] }, { events: [refused] }]
+  assert.deepStrictEqual((await chat(port, question())).json().choices[0].message, { role: 'assistant', content: '', refusal: 'I cannot help with that.' })
+  const refusedStream = await chat(port, question({ stream: true }))
+  assert.strictEqual(JSON.parse(refusedStream.text.split('\n\n')[0].slice(6)).choices[0].delta.refusal, 'I cannot help with that.')
+  seen.length = 0
+
+  // the caller's own reasoning effort and output format are passed on
+  script = [answer('{}'), answer('{}'), answer('plain')]
+  await chat(port, question({ reasoning_effort: 'high', response_format: { type: 'json_object' } }))
+  let sent = seen.pop().body
+  assert.deepStrictEqual([sent.reasoning, sent.text], [{ effort: 'high' }, { format: { type: 'json_object' } }], 'SHIM_REASONING is only a default')
+  const schema = { type: 'object', properties: { a: { type: 'string' } } }
+  await chat(port, question({ response_format: { type: 'json_schema', json_schema: { name: 'reply', strict: true, schema } } }))
+  sent = seen.pop().body
+  assert.deepStrictEqual(sent.text, { format: { type: 'json_schema', name: 'reply', strict: true, schema } }, 'the schema fields move one level up')
+  await chat(port, question({ response_format: { type: 'text' } }))
+  assert.strictEqual(seen.pop().body.text, undefined)
+  const odd = await chat(port, question({ response_format: { type: 'yaml' } }))
+  assert.strictEqual(odd.status, 400)
+  assert.match(odd.json().error.message, /cannot translate this response_format/)
+  assert.strictEqual(seen.length, 0, 'not sent to the gateway')
+
+  // the answer does not wait for a gateway that keeps the connection open after the last event
+  const held = { hold: true, events: [completed('done')] }
+  script = [held]
+  const fast = await Promise.race([chat(port, question()), sleep(3000).then(() => null)])
+  assert.ok(fast, 'the shim waited for the stream to close')
+  assert.strictEqual(fast.json().choices[0].message.content, 'done')
+  for (let i = 0; i < 50 && !held.closed; i++) await sleep(20)
+  assert.strictEqual(held.closed, true, 'the shim hangs up on the gateway once it has the answer')
   seen.length = 0
 
   // an event cut in two by the network is put together again
@@ -224,6 +277,10 @@ async function refusals (port) {
   await refused(403, chat(port, question(), { headers: { ...json, host: 'evil.example:' + port } }), 'foreign Host')
   await refused(403, call(port, 'GET', '/v1/models', undefined, { headers: { host: 'evil.example' } }), 'foreign Host, GET')
   await refused(403, call(port, 'GET', '/v1/models', undefined, { headers: { host: 'localhost.evil.example' } }), 'a name that only starts like localhost')
+  // a body larger than the limit is not buffered to the end
+  const big = chat(port, question({ padding: 'x'.repeat(70000) }))
+  await refused(413, big, 'an oversized body')
+  assert.match((await big).json().error.message, /larger than 65536 bytes/)
   // tool calling is not translated
   const tool = { type: 'function', function: { name: 'f', parameters: {} } }
   await refused(400, chat(port, question({ tools: [tool] })), 'tools')
@@ -245,7 +302,7 @@ async function refusals (port) {
 
 // A caller that hangs up during the pause before a retry is not retried for.
 async function hangUp (upstream) {
-  const shim = await startShim(upstream, { SHIM_RETRY_SCALE: '1' })
+  const shim = await startShim(upstream, { SHIM_RETRY_SCALE: '1', SHIM_MAX_BODY: 'Infinity' })
   try {
     script = [{ status: 429 }, answer('too late')]
     const req = http.request({ host: '127.0.0.1', port: shim.port, method: 'POST', path: '/v1/chat/completions', headers: { 'content-type': 'application/json' } })
@@ -261,6 +318,11 @@ async function hangUp (upstream) {
     const r = await chat(shim.port, question())
     assert.strictEqual(r.json().choices[0].message.content, 'too late')
     seen.length = 0
+    // "Infinity" is not a limit: the default of 32 MiB applies
+    const huge = await chat(shim.port, question({ padding: 'x'.repeat(33 * 1024 * 1024) }))
+    assert.strictEqual(huge.status, 413, huge.text.slice(0, 200))
+    assert.match(huge.json().error.message, /larger than 33554432 bytes/)
+    assert.strictEqual(seen.length, 0)
   } finally {
     stopShim(shim)
   }
@@ -269,7 +331,7 @@ async function hangUp (upstream) {
 async function main () {
   await new Promise(resolve => gateway.listen(0, '127.0.0.1', resolve))
   const upstream = 'http://127.0.0.1:' + gateway.address().port + '/v1/'
-  const shim = await startShim(upstream, { SHIM_LOG: logFile, SHIM_REASONING: 'low', SHIM_RETRY_SCALE: '0.01', SHIM_MODEL: 'm-forced' })
+  const shim = await startShim(upstream, { SHIM_LOG: logFile, SHIM_REASONING: 'low', SHIM_RETRY_SCALE: '0.01', SHIM_MODEL: 'm-forced', SHIM_MAX_BODY: '65536' })
   try {
     await translation(shim.port)
     await retries(shim.port)
