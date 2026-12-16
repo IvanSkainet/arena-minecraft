@@ -5,6 +5,12 @@
 // Two packets fill the same inventory with different slot numbers: window 0
 // counts from the crafting grid (hotbar 36-44), window -2 is the player's
 // inventory itself (hotbar 0-8). Everything is kept in window 0 numbers.
+//
+// Known limit: while a container is open the server reports the bot's slots
+// under that container's window id, at an offset that depends on its size.
+// Those updates are not followed, so the list can lag until the inventory is
+// sent again. It only orders recipe variants; it is not used to decide what
+// the bot has.
 const ARMOR = { 36: 8, 37: 7, 38: 6, 39: 5 } // boots, leggings, chestplate, helmet
 const OFFHAND = { inventory: 40, window: 45 }
 

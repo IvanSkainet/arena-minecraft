@@ -302,7 +302,7 @@ async function refusals (port) {
 
 // A caller that hangs up during the pause before a retry is not retried for.
 async function hangUp (upstream) {
-  const shim = await startShim(upstream, { SHIM_RETRY_SCALE: '1' })
+  const shim = await startShim(upstream, { SHIM_RETRY_SCALE: '1', SHIM_MAX_BODY: 'Infinity' })
   try {
     script = [{ status: 429 }, answer('too late')]
     const req = http.request({ host: '127.0.0.1', port: shim.port, method: 'POST', path: '/v1/chat/completions', headers: { 'content-type': 'application/json' } })
@@ -318,6 +318,11 @@ async function hangUp (upstream) {
     const r = await chat(shim.port, question())
     assert.strictEqual(r.json().choices[0].message.content, 'too late')
     seen.length = 0
+    // "Infinity" is not a limit: the default of 32 MiB applies
+    const huge = await chat(shim.port, question({ padding: 'x'.repeat(33 * 1024 * 1024) }))
+    assert.strictEqual(huge.status, 413, huge.text.slice(0, 200))
+    assert.match(huge.json().error.message, /larger than 33554432 bytes/)
+    assert.strictEqual(seen.length, 0)
   } finally {
     stopShim(shim)
   }

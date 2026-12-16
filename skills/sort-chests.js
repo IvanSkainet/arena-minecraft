@@ -83,7 +83,7 @@ function countIn (items, type) {
 }
 const countOf = (window, type) => countIn(window.containerItems(), type) // in the container
 const heldCount = (window, type) => countIn(window.items(), type) // with the bot
-const dataOf = (item) => JSON.stringify(item.nbt ?? null)
+const dataOf = (item) => JSON.stringify([item.metadata ?? 0, item.nbt ?? null])
 
 // Runs one withdraw or deposit and measures what it moved with `count()` taken
 // before and after: a transfer that throws may still have moved a part.

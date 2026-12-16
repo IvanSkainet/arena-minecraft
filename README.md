@@ -92,7 +92,8 @@ chat completions. It applies `stop` sequences itself, passes `temperature`
 and `top_p` on (and repeats the call without one that the model refuses),
 translates `response_format` and `reasoning_effort`, reports a refusal in
 `message.refusal`, and reads the API key from a file without logging it.
-A request body over 32 MB (`SHIM_MAX_BODY`) is refused with 413.
+A request body over the limit (`SHIM_MAX_BODY`, 32 MiB by default) is refused
+with 413.
 
 It does not translate tool (function) calling: a chat request with `tools` is
 refused with 400 instead of being answered as if it had none. It does not

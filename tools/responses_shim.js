@@ -23,7 +23,7 @@
 //   SHIM_PORT       local port, default 8790
 //   SHIM_MODEL      model to use whatever the client asks for (optional)
 //   SHIM_REASONING  reasoning effort to request when the caller names none: low | medium | high (optional)
-//   SHIM_MAX_BODY   largest request body accepted, in bytes; default 33554432 (32 MB, room for screenshots)
+//   SHIM_MAX_BODY   largest request body accepted, in bytes; default 33554432 (32 MiB, room for screenshots)
 //   SHIM_LOG        file to append one line per request to (optional)
 //   SHIM_RETRY_SCALE  multiplier for the pauses between retries, default 1 (tests use 0.01)
 // Needs Node 18+ (global fetch). No dependencies.
@@ -39,7 +39,10 @@ function stripTrailingSlashes (text) {
 const UPSTREAM = stripTrailingSlashes(process.env.SHIM_UPSTREAM || '')
 const KEY_FILE = process.env.SHIM_KEY_FILE || ''
 const PORT = Number(process.env.SHIM_PORT ?? 8790)
-const MAX_BODY = Number(process.env.SHIM_MAX_BODY) || 32 * 1024 * 1024
+// a whole positive number of bytes, or the default: "Infinity" must not switch the limit off
+const MAX_BODY = Number.isSafeInteger(Number(process.env.SHIM_MAX_BODY)) && Number(process.env.SHIM_MAX_BODY) > 0
+  ? Number(process.env.SHIM_MAX_BODY)
+  : 32 * 1024 * 1024
 if (!UPSTREAM || !KEY_FILE) {
   console.error('SHIM_UPSTREAM and SHIM_KEY_FILE are required')
   process.exit(2)

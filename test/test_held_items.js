@@ -41,9 +41,14 @@ for (const [inventory, windowSlot] of [[36, 8], [37, 7], [38, 6]]) {
 assert.deepStrictEqual(ids(), [2], 'boots, leggings and chestplate')
 
 // an empty or zero-count stack is nothing; a fresh window_items replaces everything
+client.emit('set_slot', { windowId: 0, slot: 10, item: stack(3) })
+client.emit('set_slot', { windowId: 0, slot: 11, item: stack(6) })
+client.emit('set_slot', { windowId: 0, slot: 12, item: stack(7) })
+assert.deepStrictEqual(ids(), [2, 3, 6, 7])
 client.emit('set_slot', { windowId: 0, slot: 10, item: { present: true, itemId: 3, itemCount: 0 } })
 client.emit('set_slot', { windowId: 0, slot: 11, item: null })
-assert.deepStrictEqual(ids(), [2])
+client.emit('set_slot', { windowId: 0, slot: 12, item: empty })
+assert.deepStrictEqual(ids(), [2], 'each of the three ways to say "nothing" clears the slot')
 client.emit('window_items', { windowId: 0, items: [empty, stack(4)] })
 assert.deepStrictEqual(ids(), [4])
 // damaged packets are ignored

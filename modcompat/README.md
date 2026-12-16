@@ -92,7 +92,7 @@ vanilla blocks gained properties from mods.
 - minecraft-agent-harness through the layer; furnaces, combat, sessions longer than a quarter of an hour.
 - Forge 1.20.2+ (a different handshake), NeoForge, Fabric, other modpacks.
 - `declare_commands` is still dropped (no command tree for tab completion).
-- Entity metadata: only the stack of a dropped item and the sleeping position are put back on their vanilla index (see the repository README).
+- Entity metadata: only the stack of a dropped item or of an item frame and the sleeping position are put back on their vanilla index (see the repository README).
 - Block entities and modded GUIs are not interpreted.
 - One modded server per process: the pack and the handshake names patch data that all bots of a process share.
 - Immersive Portals: until the dimension table has arrived (or when it does not name the current dimension), redirected packets of every dimension are delivered as if they were for the bot's own.

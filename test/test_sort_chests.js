@@ -229,9 +229,9 @@ async function noRoom () {
   assert.match(r.summary, /64 items could not be put anywhere/)
 }
 
-// What an independent review asked about: partial transfers, a home that has
-// room for one item but not for another, the bot's own look-alike items.
-async function partialAndPerItem () {
+// Transfers that move only a part, a home that has room for one item but not
+// for another, and the bot's own items that look like the ones being sorted.
+async function partialTransfersAndLookalikes () {
   // a home without a free slot still takes what fits into a stack that is not full
   const iron = Array.from({ length: 26 }, () => ['iron_ingot', 64])
   let t = makeBot([
@@ -334,6 +334,14 @@ async function partialAndPerItem () {
   r = await sortChests(t.bot, {})
   assert.deepStrictEqual([r.ok, r.moved], [true, 1], r.summary)
   assert.deepStrictEqual(totals([], t.inv), { diamond_sword: 1 })
+  // the same type with another metadata value counts as different too
+  t = makeBot([
+    { items: [['dirt', 64], ['dirt', 64], ['diamond_sword', 1]] },
+    { items: [['iron_pickaxe', 1], ['bow', 1]] }
+  ], { inventory: [['diamond_sword', 1]] })
+  t.inv[0].metadata = 3
+  r = await sortChests(t.bot, {})
+  assert.deepStrictEqual([r.ok, r.moved, r.left], [false, 0, 1], r.summary)
 }
 
 async function edges () {
@@ -392,7 +400,7 @@ async function main () {
   await fewerContainersThanCategories()
   await doubleChests()
   await noRoom()
-  await partialAndPerItem()
+  await partialTransfersAndLookalikes()
   await edges()
   console.log('RESULT PASS')
 }
