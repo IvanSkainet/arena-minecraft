@@ -196,6 +196,18 @@ function villagersAndBabies () {
   w.send(2, data(24))
   assert.deepStrictEqual(w.send(8, flag(22)).map(e => e.key), [22], 'and a later sighting does not bring the trust back')
 
+  // a distance at which one field arrives where another is expected: with two places, "is a baby" comes at the
+  // vanilla index of the villager data. Each field is taken from the packet as it came, not from one already changed
+  w = world()
+  w.client.emit('spawn_entity', { entityId: 1, type: VILLAGER })
+  assert.deepStrictEqual(w.send(1, flag(18), data(20)).map(e => [e.key, e.type]), [[20, 'villager_data'], [18, 'villager_data'], [16, 'boolean']])
+  assert.deepStrictEqual([meta(w, 1)[16], meta(w, 1)[18]], [true, farmer])
+  assert.deepStrictEqual(w.send(1, flag(18, false)), [flag(16, false)], 'in a packet of its own too')
+  w = world()
+  w.client.emit('spawn_entity', { entityId: 1, type: ZOMBIE_VILLAGER })
+  w.send(1, flag(20), data(24)) // four places: the same for a zombie villager, whose data is at 20
+  assert.deepStrictEqual([meta(w, 1)[16], meta(w, 1)[20]], [true, farmer])
+
   // two fields of that type in one packet say nothing
   w = world()
   w.client.emit('spawn_entity', { entityId: 1, type: VILLAGER })

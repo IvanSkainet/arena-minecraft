@@ -35,15 +35,28 @@ const ANCHORS = { item: 'item_stack', sleeping_pos: 'optional_block_pos', villag
 const FOLLOWERS = { baby: 'boolean' } // moved by as much as the villager data
 const MAX_TRACKED = 4096
 
-function correct (entries, index, type) {
+// Every question below is asked of the packet as it came. A field that moved
+// can arrive at the vanilla index of another one ("is a baby" at the place of
+// the villager data, when both moved by two), so nothing is looked up in a
+// packet that was already changed.
+
+// What belongs at the vanilla index: null when the packet is right as it is,
+// else { entry }: the field found further on, or undefined when what is there
+// is some other field and this one is not in the packet.
+function moved (entries, index, type) {
   const typed = entries.filter(entry => entry?.type === type)
-  if (typed.some(entry => entry.key === index)) return entries // the vanilla place: nothing moved
-  const moved = typed.filter(entry => entry.key > index)
-  const found = moved.length === 1 // two candidates: not guessed
-  const kept = entries.filter(entry => entry?.key !== index)
-  if (!found && kept.length === entries.length) return entries
-  if (found) kept.push({ ...moved[0], key: index })
-  return kept
+  if (typed.some(entry => entry.key === index)) return null // the vanilla place: nothing moved
+  const further = typed.filter(entry => entry.key > index)
+  return replacement(entries, index, further.length === 1 ? further[0] : undefined) // two candidates: not guessed
+}
+
+// The same for a field known to be `shift` places further on.
+function shifted (entries, index, type, shift) {
+  return replacement(entries, index, entries.find(entry => entry?.key === index + shift && entry.type === type))
+}
+
+function replacement (entries, index, entry) {
+  return entry || entries.some(other => other?.key === index) ? { entry } : null
 }
 
 // How far the field of that type is from its vanilla index in this packet; null when the packet does not say.
@@ -52,12 +65,11 @@ function distance (entries, index, type) {
   return typed.length === 1 ? typed[0].key - index : null
 }
 
-// The field is known to be `shift` places further on: what is at the vanilla index is another field.
-function pull (entries, index, type, shift) {
-  const source = entries.find(entry => entry?.key === index + shift && entry.type === type)
-  const kept = entries.filter(entry => entry?.key !== index)
-  if (!source && kept.length === entries.length) return entries
-  if (source) kept.push({ ...source, key: index })
+// fixes: vanilla index -> the entry that belongs there (undefined: only what is there now goes).
+function apply (entries, fixes) {
+  if (!fixes.size) return entries
+  const kept = entries.filter(entry => !fixes.has(entry?.key))
+  for (const [index, entry] of fixes) if (entry) kept.push({ ...entry, key: index })
   return kept
 }
 
@@ -96,17 +108,16 @@ module.exports = function entityMetadata (client, layout) {
   client.on('entity_metadata', (packet) => {
     if (!Array.isArray(packet?.metadata)) return
     const anchors = packet.entityId === self ? anchorsOf('player') : tracked.get(packet.entityId)
-    for (const [index, type, how] of anchors || []) {
-      if (how === 'follower') {
-        if (mobShift > 0) packet.metadata = pull(packet.metadata, index, type, mobShift)
-        continue
-      }
-      if (type === ANCHORS.villager_data) {
+    const fixes = new Map()
+    for (const [index, type, how] of anchors || []) { // anchors first: a follower uses what they have just learnt
+      if (how === 'anchor' && type === ANCHORS.villager_data) {
         const seen = distance(packet.metadata, index, type)
         if (seen !== null) mobShift = mobShift === null || mobShift === seen ? seen : NaN
       }
-      packet.metadata = correct(packet.metadata, index, type)
+      const fix = how === 'anchor' ? moved(packet.metadata, index, type) : mobShift > 0 && shifted(packet.metadata, index, type, mobShift)
+      if (fix) fixes.set(index, fix.entry)
     }
+    packet.metadata = apply(packet.metadata, fixes)
   })
   return tracked
 }
