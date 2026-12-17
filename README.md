@@ -150,10 +150,17 @@ Mindcraft v0.2.0 (`a678dd2`), no game, 2026-12-17:
 - The command tree (`declare_commands`) is dropped.
 - Entity metadata. Mods add fields to the entity classes, which moves the vanilla
   fields behind them (in the modpack above: by five or six places). The layer puts
-  back the two that the libraries act on, the stack of a dropped item and the
-  sleeping position; anything else read by a fixed index is wrong on such a server.
-  Mindcraft, for one, reads `metadata[16]` as "is a baby" and `metadata[18]` as
-  the villager's profession.
+  back four that libraries and Mindcraft read by a fixed index: the stack of a
+  dropped item, the sleeping position, the data of a villager (its profession) and
+  "is a baby". The last one is found by the distance that the villager data moved,
+  so it is corrected only in the metadata that arrives after the bot has seen a
+  villager or a zombie villager in that session. A baby whose metadata came before
+  that reads as an adult, as it did, until the server sends that field again. The
+  distance is taken for every kind of mob: if a mod adds a field to one mob class
+  only, "is a baby" of that class is somewhere else and what is read for it is wrong.
+  Anything else read by a fixed index is wrong on such a server. Covered by tests
+  with the indexes measured on the modpack above (22 and 24 for vanilla's 16 and
+  18); not run against the live server since it was written.
 - `sortChests` called by a language model from Mindcraft (the skill itself was run directly).
 - A server that numbers vanilla blocks, items or entities differently from vanilla:
   the registry pack renumbers them and that is covered by tests, but the
