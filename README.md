@@ -136,10 +136,11 @@ Connector, Immersive Portals 3.3.7), LAN world, 2026-12-16:
 Mindcraft v0.2.0 (`a678dd2`), no game, 2026-12-17:
 
 - `launch/make_profile.js` as it is here: Mindcraft's own `Prompter` loads the
-  profile it writes. Both notes land before their markers in the default prompts,
-  `hunting` and `torch_placing` are off and every other mode is as in the defaults.
-  While the examples load, 33 embedding requests arrive at the profile's own base
-  url and fail there, and Mindcraft falls back to word overlap.
+  profile it writes. Both notes land before their markers in the default
+  prompts, `hunting` and `torch_placing` are off and every other mode is as in
+  the defaults. While the examples load, 33 embedding requests arrive at the
+  profile's own base url and fail there, and Mindcraft falls back to word
+  overlap.
 
 ## Not verified / known gaps
 
@@ -162,8 +163,8 @@ Mindcraft v0.2.0 (`a678dd2`), no game, 2026-12-17:
 - Two bots on different modded servers in one process: the registry pack and
   the names from the handshake are applied to the libraries' shared data, so a
   process serves one modded server (Mindcraft starts a process per agent).
-- A bot in a game started from a profile that `launch/make_profile.js` wrote as it
-  is here: the live profile was written by an earlier copy of it.
+- A bot in a game started from a profile that `launch/make_profile.js` wrote as
+  it is here: the live profile was written by an earlier copy of it.
 
 ## Tests
 
