@@ -10,15 +10,27 @@
 //     entity sleeps. For the bot itself that happens at login, bot.isSleeping
 //     stays true and it can never use a bed.
 //
-// A full map of the moved fields is not available on the wire. These two are
-// the ones the libraries act on, and each is the only field of its type that
-// the entity has, so it can be recognised wherever it went:
+// A full map of the moved fields is not available on the wire. Three fields can
+// be recognised wherever they went, because each is the only field of its type
+// that the entity has: the two above, and the data of a villager (its
+// profession, which Mindcraft reads at index 18):
 //   - what arrives at the vanilla index with another type is not that field:
 //     it is taken out of the packet (nothing could read it under that index);
 //   - the field itself, found further on, is copied to the vanilla index.
+//
+// "Is a baby" is a boolean among other booleans and cannot be told by its type.
+// It sits two or three places before the villager data, in the fields that the
+// mob classes add after those of a living entity, so the distance that the
+// villager data moved is taken for it too: once a villager or a zombie villager
+// has been seen, the boolean that far behind the vanilla index of `baby` is
+// copied to that index, for every kind of mob. Until then, and when two
+// sightings disagree, `baby` is left as it came. A mod that adds a field to one
+// mob class only is not covered by this.
+//
 // Everything else is passed on as it came. Needs a version whose data lists
 // the metadata fields of an entity (1.19.4 and later).
-const ANCHORS = { item: 'item_stack', sleeping_pos: 'optional_block_pos' }
+const ANCHORS = { item: 'item_stack', sleeping_pos: 'optional_block_pos', villager_data: 'villager_data' }
+const FOLLOWERS = { baby: 'boolean' } // moved by as much as the villager data
 const MAX_TRACKED = 4096
 
 function correct (entries, index, type) {
@@ -32,18 +44,35 @@ function correct (entries, index, type) {
   return kept
 }
 
+// How far the field of that type is from its vanilla index in this packet; null when the packet does not say.
+function distance (entries, index, type) {
+  const typed = entries.filter(entry => entry?.type === type && entry.key >= index)
+  return typed.length === 1 ? typed[0].key - index : null
+}
+
+// The field is known to be `shift` places further on: what is at the vanilla index is another field.
+function pull (entries, index, type, shift) {
+  const source = entries.find(entry => entry?.key === index + shift && entry.type === type)
+  const kept = entries.filter(entry => entry?.key !== index)
+  if (!source && kept.length === entries.length) return entries
+  if (source) kept.push({ ...source, key: index })
+  return kept
+}
+
 // layout(kind): the vanilla field names of an entity type id, or of 'player',
 // in index order; null for a modded entity or while the data is not loaded.
 module.exports = function entityMetadata (client, layout) {
-  const tracked = new Map() // entity id -> [[vanilla index, type], ...]
+  const tracked = new Map() // entity id -> [[vanilla index, type, 'anchor' or 'follower'], ...]
   const known = new Map() // kind -> the same list
   let self = null
+  let mobShift = null // null: no villager data seen yet; NaN: two sightings disagreed
 
   function anchorsOf (kind) {
     if (known.has(kind)) return known.get(kind)
     const names = layout(kind)
     if (!Array.isArray(names)) return null // asked again next time
-    const anchors = Object.entries(ANCHORS).map(([name, type]) => [names.indexOf(name), type]).filter(([index]) => index >= 0)
+    const at = (table, how) => Object.entries(table).map(([name, type]) => [names.indexOf(name), type, how]).filter(([index]) => index >= 0)
+    const anchors = [...at(ANCHORS, 'anchor'), ...at(FOLLOWERS, 'follower')]
     known.set(kind, anchors)
     return anchors
   }
@@ -65,7 +94,17 @@ module.exports = function entityMetadata (client, layout) {
   client.on('entity_metadata', (packet) => {
     if (!Array.isArray(packet?.metadata)) return
     const anchors = packet.entityId === self ? anchorsOf('player') : tracked.get(packet.entityId)
-    for (const [index, type] of anchors || []) packet.metadata = correct(packet.metadata, index, type)
+    for (const [index, type, how] of anchors || []) {
+      if (how === 'follower') {
+        if (mobShift > 0) packet.metadata = pull(packet.metadata, index, type, mobShift)
+        continue
+      }
+      if (type === ANCHORS.villager_data) {
+        const seen = distance(packet.metadata, index, type)
+        if (seen !== null) mobShift = mobShift === null || mobShift === seen ? seen : NaN
+      }
+      packet.metadata = correct(packet.metadata, index, type)
+    }
   })
   return tracked
 }
