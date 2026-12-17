@@ -24,7 +24,7 @@ skills are still attached unless `ARENA_SKILLS=0`.
 | File | Purpose |
 | --- | --- |
 | `preload.cjs` | Hooks `require('minecraft-protocol').createClient` and `require('minecraft-data')`; installs everything below. |
-| `entity-metadata.js` | Puts four entity fields that mods push to later indexes back where libraries and Mindcraft look: the stack of a dropped item or an item frame, the sleeping position of a living entity, the data of a villager and, once a villager has been seen, "is a baby". |
+| `entity-metadata.js` | Puts four entity fields that mods push to later indexes back where libraries and Mindcraft look: the stack of a dropped item or an item frame, the sleeping position of a living entity, the data of a villager and, once a villager or a zombie villager has been seen, "is a baby". |
 | `held-items.js` | Keeps the list of items the bot holds from inventory packets, for the recipe choice of the registry pack. |
 | `firewall.js` | Guards `client.emit` so an exception in one packet listener is logged and cannot kill the process. |
 | `vendor/forgeHandshake3.js` | Forge FML3 login handshake (1.18 – 1.20.1), including Forge + Sinytra Connector hybrids. Third-party, see `vendor/NOTICE.md`. |

@@ -144,8 +144,11 @@ Connector, Immersive Portals 3.3.7), LAN world, 2026-12-16:
   back four that libraries and Mindcraft read by a fixed index: the stack of a
   dropped item, the sleeping position, the data of a villager (its profession) and
   "is a baby". The last one is found by the distance that the villager data moved,
-  so it is right only for mobs that appear after the bot has seen a villager or a
-  zombie villager in that session; before that a baby reads as an adult, as it did.
+  so it is corrected only in the metadata that arrives after the bot has seen a
+  villager or a zombie villager in that session. A baby whose metadata came before
+  that reads as an adult, as it did, until the server sends that field again. The
+  distance is taken for every kind of mob: if a mod adds a field to one mob class
+  only, "is a baby" of that class is somewhere else and what is read for it is wrong.
   Anything else read by a fixed index is wrong on such a server. Covered by tests
   with the indexes measured on the modpack above (22 and 24 for vanilla's 16 and
   18); not run against the live server since it was written.

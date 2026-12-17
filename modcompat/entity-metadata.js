@@ -25,7 +25,9 @@
 // has been seen, the boolean that far behind the vanilla index of `baby` is
 // copied to that index, for every kind of mob. Until then, and when two
 // sightings disagree, `baby` is left as it came. A mod that adds a field to one
-// mob class only is not covered by this.
+// mob class only is not covered by this: for that class the distance is another
+// one, and the boolean that is copied is not `baby`. The wire does not say which
+// class a field belongs to, so this cannot be checked beyond the type.
 //
 // Everything else is passed on as it came. Needs a version whose data lists
 // the metadata fields of an entity (1.19.4 and later).
